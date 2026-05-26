@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { UserMenu } from '../auth/UserMenu';
+import { SubmitLpModal } from './SubmitLpModal';
 
 export function MarketHeader() {
+  const [showSubmit, setShowSubmit] = useState(false);
   return (
     <div className="sticky top-0 z-50 bg-background border-b border-border shadow-sm">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-4" style={{ paddingRight: 'calc(var(--scrollbar-width, 0px) + clamp(1rem, 4vw, 2rem))' }}>
@@ -27,6 +30,14 @@ export function MarketHeader() {
             />
           </Link>
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => setShowSubmit(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded-md border border-border hover:bg-accent transition-colors"
+              aria-label="앨범 추가"
+            >
+              <span className="text-lg leading-none">＋</span>
+              <span className="hidden sm:inline">앨범 추가</span>
+            </button>
             <a
               href="https://buymeacoffee.com/mtfbwy"
               target="_blank"
@@ -53,6 +64,7 @@ export function MarketHeader() {
           </div>
         </div>
       </div>
+      {showSubmit && <SubmitLpModal onClose={() => setShowSubmit(false)} />}
     </div>
   );
 }
