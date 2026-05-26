@@ -32,10 +32,13 @@ export function MarketHeader() {
           <div className="flex items-center gap-3">
             <button
               onClick={() => setShowSubmit(true)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded-md border border-border hover:bg-accent transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-sm font-medium rounded-full bg-foreground text-background hover:opacity-90 active:scale-95 transition-all shadow-sm"
               aria-label="앨범 추가"
             >
-              <span className="text-lg leading-none">＋</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
               <span className="hidden sm:inline">앨범 추가</span>
             </button>
             <a

@@ -123,92 +123,80 @@ export function SubmitLpModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        <div className="flex gap-2 mb-4 border-b border-border">
+        {/* 세그먼티드 탭 */}
+        <div className="flex p-1 mb-4 bg-muted rounded-lg">
           <button
             onClick={() => setTab('link')}
-            className={`px-3 py-2 text-sm ${
+            className={`flex-1 px-3 py-1.5 text-sm rounded-md transition-colors ${
               tab === 'link'
-                ? 'border-b-2 border-foreground font-medium'
-                : 'text-muted-foreground'
+                ? 'bg-background shadow-sm font-medium'
+                : 'text-muted-foreground hover:text-foreground'
             }`}
           >
             Discogs 링크
           </button>
           <button
             onClick={() => setTab('search')}
-            className={`px-3 py-2 text-sm ${
+            className={`flex-1 px-3 py-1.5 text-sm rounded-md transition-colors ${
               tab === 'search'
-                ? 'border-b-2 border-foreground font-medium'
-                : 'text-muted-foreground'
+                ? 'bg-background shadow-sm font-medium'
+                : 'text-muted-foreground hover:text-foreground'
             }`}
           >
             이름 검색
           </button>
         </div>
 
-        {tab === 'link' && (
-          <div className="space-y-3">
-            <p className="text-xs text-muted-foreground">
-              Discogs release 페이지 URL을 붙여넣거나 숫자 ID만 입력하세요.
-            </p>
+        {/* 통일된 입력 영역: input + 버튼 side-by-side */}
+        <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {tab === 'link'
+              ? 'Discogs release 페이지 URL 또는 숫자 ID를 입력하세요.'
+              : '아티스트 + 앨범명으로 검색하세요. 예: "Fleetwood Mac Rumours"'}
+          </p>
+          <div className="flex gap-2">
             <input
               type="text"
-              value={linkInput}
-              onChange={(e) => setLinkInput(e.target.value)}
-              placeholder="https://www.discogs.com/release/249504 또는 249504"
-              className="w-full px-3 py-2 rounded border border-border bg-background text-sm"
+              value={tab === 'link' ? linkInput : searchInput}
+              onChange={(e) =>
+                tab === 'link' ? setLinkInput(e.target.value) : setSearchInput(e.target.value)
+              }
+              placeholder={
+                tab === 'link'
+                  ? 'discogs.com/release/249504 또는 249504'
+                  : '아티스트 + 앨범'
+              }
+              className="flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-foreground/20"
               disabled={busy}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') handleLinkSubmit();
+                if (e.key === 'Enter') {
+                  tab === 'link' ? handleLinkSubmit() : handleSearch();
+                }
               }}
             />
             <button
-              onClick={handleLinkSubmit}
-              disabled={busy || !linkInput.trim()}
-              className="w-full py-2 rounded bg-foreground text-background text-sm font-medium disabled:opacity-50"
+              onClick={tab === 'link' ? handleLinkSubmit : handleSearch}
+              disabled={
+                busy || (tab === 'link' ? !linkInput.trim() : !searchInput.trim())
+              }
+              className="px-4 py-2 rounded-md bg-foreground text-background text-sm font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-40 disabled:active:scale-100"
             >
-              {busy ? '추가 중…' : '추가'}
+              {busy ? '…' : tab === 'link' ? '추가' : '검색'}
             </button>
           </div>
-        )}
 
-        {tab === 'search' && (
-          <div className="space-y-3">
-            <p className="text-xs text-muted-foreground">
-              아티스트 + 앨범명으로 검색하세요. 예: "Fleetwood Mac Rumours"
-            </p>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="아티스트 + 앨범"
-                className="flex-1 px-3 py-2 rounded border border-border bg-background text-sm"
-                disabled={busy}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSearch();
-                }}
-              />
-              <button
-                onClick={handleSearch}
-                disabled={busy || !searchInput.trim()}
-                className="px-4 py-2 rounded bg-foreground text-background text-sm font-medium disabled:opacity-50"
-              >
-                검색
-              </button>
-            </div>
+          {tab === 'search' && searchedOnce && results.length === 0 && !busy && !error && (
+            <p className="text-sm text-muted-foreground">결과가 없어요.</p>
+          )}
 
-            {searchedOnce && results.length === 0 && !busy && !error && (
-              <p className="text-sm text-muted-foreground">결과가 없어요.</p>
-            )}
-
+          {tab === 'search' && results.length > 0 && (
             <ul className="space-y-2">
               {results.map((r) => (
                 <li key={r.discogs_id}>
                   <button
                     onClick={() => createById(r.discogs_id)}
                     disabled={busy}
-                    className="w-full flex items-center gap-3 p-2 rounded border border-border hover:bg-accent text-left disabled:opacity-50"
+                    className="w-full flex items-center gap-3 p-2 rounded-md border border-border hover:bg-accent text-left disabled:opacity-50 transition-colors"
                   >
                     {r.thumb ? (
                       <img
@@ -231,8 +219,8 @@ export function SubmitLpModal({ onClose }: { onClose: () => void }) {
                 </li>
               ))}
             </ul>
-          </div>
-        )}
+          )}
+        </div>
 
         {error && (
           <p className="mt-3 text-sm text-red-500">{error}</p>
