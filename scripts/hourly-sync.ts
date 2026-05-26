@@ -15,6 +15,7 @@
 import { fetchAndStoreRealLpData } from './fetch-real-lp-data';
 import { syncAllProducts } from './sync-lp-data';
 import { cleanupBadProducts, cleanupBadOffers, cleanupDuplicateOffers, cleanupInvalidUrls } from './cleanup';
+import { pingSitemap } from './notify-search-engines';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -135,6 +136,13 @@ async function hourlySync() {
     } catch (error) {
       console.error('❌ 데이터 정제 실패 (치명적이지 않음):', error);
       // 데이터 정제 실패는 치명적이지 않으므로 계속 진행
+    }
+
+    // 5. 검색엔진에 사이트맵 갱신 통보 (DB가 변경됐을 가능성 있음)
+    try {
+      await pingSitemap();
+    } catch (e) {
+      console.error('⚠️ sitemap ping 실패 (치명적이지 않음):', e);
     }
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);

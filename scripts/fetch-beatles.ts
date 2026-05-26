@@ -8,6 +8,7 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import * as dotenv from 'dotenv';
+import { pingSitemap, pingUrls } from './notify-search-engines';
 dotenv.config({ path: ['.env.local', '.env'] });
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL!;
@@ -82,6 +83,7 @@ async function run() {
   let inserted = 0;
   let blockedSkipped = 0;
   const seenMasters = new Set<string>();
+  const insertedIds: string[] = [];
 
   // 3) Discogs 검색
   for (let page = 1; page <= 20; page++) {
@@ -141,7 +143,7 @@ async function run() {
       const title = d.title || item.title?.split(' - ').slice(1).join(' - ') || item.title;
       const barcode = d.identifiers?.find((i: any) => i.type === 'Barcode')?.value || null;
 
-      const { error } = await supabase.from('lp_products').insert({
+      const { data: insertedRow, error } = await supabase.from('lp_products').insert({
         title,
         artist,
         cover: d.images?.[0]?.uri || item.cover_image || null,
@@ -154,7 +156,7 @@ async function run() {
         track_list: d.tracklist || [],
         release_date: d.released || null,
         last_synced_at: new Date().toISOString(),
-      });
+      }).select('id').single();
 
       if (error) {
         if (error.code === '23505') {
@@ -165,12 +167,20 @@ async function run() {
       } else {
         inserted++;
         existingIds.add(id);
+        if (insertedRow?.id) insertedIds.push(insertedRow.id);
         console.log(`  ✅ [${inserted}] ${artist} - ${title}`);
       }
     }
   }
 
   console.log(`\n🎉 완료! ${ARTIST_NAME} LP ${inserted}개 추가됨 (블록리스트로 스킵: ${blockedSkipped}개)`);
+
+  // 검색엔진에 통보 — 신규 LP URL + 사이트맵
+  if (insertedIds.length > 0) {
+    const urls = insertedIds.map((id) => `https://itsmyturn.app/market/lp/${id}`);
+    await pingUrls(urls);
+    await pingSitemap();
+  }
 }
 
 run().catch(console.error);

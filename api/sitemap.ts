@@ -142,8 +142,8 @@ ${allUrls
   return new Response(xml, {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
-      // 엣지 1시간 캐시 + 24시간 stale-while-revalidate
-      'Cache-Control': 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400',
+      // 엣지 1분 캐시 + stale-while-revalidate — DB 변경 즉시 반영
+      'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=3600',
       'x-sitemap-stats': `s=${tierS.length},a=${tierA.length},b=${tierB.length}`,
     },
   });

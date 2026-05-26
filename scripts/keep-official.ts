@@ -8,6 +8,7 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import * as dotenv from 'dotenv';
+import { pingSitemap, pingUrls } from './notify-search-engines';
 
 export interface KeepOfficialOptions {
   artistPattern: string;       // ilike pattern (e.g. '%Nirvana%')
@@ -119,5 +120,10 @@ export async function runKeepOfficial(opts: KeepOfficialOptions) {
       if (error) console.error('삭제 실패:', error);
     }
     console.log(`🗑  ${toDeleteIds.length}개 삭제 완료`);
+
+    // 3) 검색엔진에 통보 — 삭제된 URL 재크롤 유도 (410 발견하게)
+    const deletedUrls = toDeleteIds.map((id) => `https://itsmyturn.app/market/lp/${id}`);
+    await pingUrls(deletedUrls);
+    await pingSitemap();
   }
 }
