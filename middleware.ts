@@ -16,6 +16,12 @@ interface ProductMeta {
   cover: string | null;
   lowestPrice: number | null;
   offerCount: number;
+  releaseDate: string | null;
+  label: string | null;
+  genres: string[];
+  styles: string[];
+  trackList: Array<{ position?: string; title?: string; duration?: string }>;
+  description: string | null;
 }
 
 function escapeHtml(value: string): string {
@@ -48,7 +54,7 @@ async function fetchProduct(id: string): Promise<ProductMeta | null> {
 
   try {
     const productRes = await fetch(
-      `${supabaseUrl}/rest/v1/lp_products?id=eq.${encodeURIComponent(id)}&select=id,title,artist,cover`,
+      `${supabaseUrl}/rest/v1/lp_products?id=eq.${encodeURIComponent(id)}&select=id,title,artist,cover,release_date,label,genres,styles,track_list,description`,
       {
         headers: {
           apikey: supabaseKey,
@@ -63,6 +69,12 @@ async function fetchProduct(id: string): Promise<ProductMeta | null> {
       title: string;
       artist: string | null;
       cover: string | null;
+      release_date: string | null;
+      label: string | null;
+      genres: string[] | null;
+      styles: string[] | null;
+      track_list: Array<{ position?: string; title?: string; duration?: string }> | null;
+      description: string | null;
     }>;
     const product = products[0];
     if (!product) return null;
@@ -101,10 +113,113 @@ async function fetchProduct(id: string): Promise<ProductMeta | null> {
       cover: product.cover,
       lowestPrice,
       offerCount,
+      releaseDate: product.release_date,
+      label: product.label,
+      genres: product.genres || [],
+      styles: product.styles || [],
+      trackList: product.track_list || [],
+      description: product.description,
     };
   } catch {
     return null;
   }
+}
+
+function buildBodyContent(product: ProductMeta, url: string): string {
+  const fullTitle = product.artist
+    ? `${product.artist} - ${product.title}`
+    : product.title;
+
+  const subtitle = [
+    product.releaseDate,
+    product.label,
+    ...(product.genres || []),
+  ].filter(Boolean).join(' · ');
+
+  const tracksHtml = (product.trackList || [])
+    .filter((t) => t && (t.title || t.position))
+    .slice(0, 50)
+    .map((t) => {
+      const pos = t.position ? `${escapeHtml(t.position)}. ` : '';
+      const dur = t.duration ? ` <span>(${escapeHtml(t.duration)})</span>` : '';
+      return `<li>${pos}${escapeHtml(t.title || '')}${dur}</li>`;
+    })
+    .join('');
+
+  const descHtml = product.description
+    ? `<section><h2>앨범 소개</h2><p>${escapeHtml(product.description).slice(0, 2000)}</p></section>`
+    : '';
+
+  const priceHtml = product.lowestPrice
+    ? `<p><strong>최저가: ${formatKrw(product.lowestPrice)}</strong> · ${product.offerCount}개 판매처 비교</p>`
+    : '<p>현재 등록된 판매처가 없습니다.</p>';
+
+  const coverHtml = product.cover
+    ? `<img src="${escapeHtml(product.cover)}" alt="${escapeHtml(fullTitle)} 앨범 커버" width="400" height="400" />`
+    : '';
+
+  return `
+<main>
+  <article>
+    <header>
+      <h1>${escapeHtml(fullTitle)}</h1>
+      ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}
+    </header>
+    ${coverHtml}
+    ${priceHtml}
+    ${tracksHtml ? `<section><h2>수록곡</h2><ol>${tracksHtml}</ol></section>` : ''}
+    ${descHtml}
+    <p><a href="${escapeHtml(url)}">${escapeHtml(fullTitle)} LP 최저가 비교</a></p>
+  </article>
+</main>`.trim();
+}
+
+function buildJsonLd(product: ProductMeta, url: string): string {
+  const name = product.artist ? `${product.artist} - ${product.title}` : product.title;
+  const offers = product.lowestPrice
+    ? {
+        '@type': 'AggregateOffer',
+        lowPrice: product.lowestPrice,
+        priceCurrency: 'KRW',
+        offerCount: product.offerCount,
+        availability: 'https://schema.org/InStock',
+      }
+    : undefined;
+  const data: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'MusicAlbum',
+    name,
+    url,
+    byArtist: product.artist ? { '@type': 'MusicGroup', name: product.artist } : undefined,
+    image: product.cover || undefined,
+    datePublished: product.releaseDate || undefined,
+    recordLabel: product.label || undefined,
+    genre: product.genres.length ? product.genres : undefined,
+    numTracks: product.trackList.length || undefined,
+    offers,
+  };
+  // undefined 제거
+  Object.keys(data).forEach((k) => data[k] === undefined && delete data[k]);
+  return `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+}
+
+function buildNotFoundHtml(url: string): string {
+  return `<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>페이지를 찾을 수 없습니다 | it's my turn</title>
+  <meta name="robots" content="noindex" />
+  <link rel="canonical" href="https://itsmyturn.app/market" />
+</head>
+<body>
+  <main>
+    <h1>이 LP는 더 이상 제공되지 않습니다</h1>
+    <p>요청하신 페이지(${escapeHtml(url)})는 삭제되었거나 잘못된 주소입니다.</p>
+    <p><a href="https://itsmyturn.app/market">전체 LP 둘러보기</a></p>
+  </main>
+</body>
+</html>`;
 }
 
 function buildMetaTags(product: ProductMeta, url: string): string {
@@ -153,7 +268,18 @@ export default async function middleware(request: Request) {
 
   const productId = decodeURIComponent(match[1]);
   const product = await fetchProduct(productId);
-  if (!product) return next();
+
+  // 삭제됐거나 존재하지 않는 LP → 봇에게 410 Gone (영구 삭제 신호로 색인 제거)
+  if (!product) {
+    return new Response(buildNotFoundHtml(url.toString()), {
+      status: 410,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=0, s-maxage=86400',
+        'x-og-injected': 'gone',
+      },
+    });
+  }
 
   const htmlRes = await fetch(new URL('/index.html', url.origin), {
     headers: { 'x-middleware-request': '1' },
@@ -163,6 +289,9 @@ export default async function middleware(request: Request) {
 
   let html = await htmlRes.text();
   const metaTags = buildMetaTags(product, url.toString());
+  const canonical = `<link rel="canonical" href="${escapeHtml(url.toString())}" data-dynamic="1" />`;
+  const jsonLd = buildJsonLd(product, url.toString());
+  const bodyContent = buildBodyContent(product, url.toString());
 
   html = html.replace(
     /<meta\s+property="og:(title|description|type|url|image|image:secure_url|image:width|image:height|image:alt|site_name|locale)"[^>]*>/gi,
@@ -173,8 +302,16 @@ export default async function middleware(request: Request) {
     ''
   );
   html = html.replace(/<title>[^<]*<\/title>/i, '');
+  html = html.replace(/<link\s+rel="canonical"[^>]*>/gi, '');
 
-  html = html.replace('</head>', `${metaTags}\n</head>`);
+  // <head> 에 메타+canonical+JSON-LD 삽입
+  html = html.replace('</head>', `${metaTags}\n${canonical}\n${jsonLd}\n</head>`);
+
+  // <div id="root"></div> 안에 봇용 본문 주입 — 실유저는 SPA가 즉시 덮어씀
+  html = html.replace(
+    /<div\s+id="root"\s*>\s*<\/div>/i,
+    `<div id="root">${bodyContent}</div>`
+  );
 
   return new Response(html, {
     status: 200,
