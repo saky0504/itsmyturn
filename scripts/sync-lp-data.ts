@@ -43,6 +43,7 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
  * HTTP 요청 헬퍼 (에러 처리 및 재시도 포함)
  */
 async function fetchWithRetry(url: string, retries = 2): Promise<string> {
+  let lastError = 'unknown';
   for (let i = 0; i <= retries; i++) {
     try {
       // 타임아웃을 위한 AbortController (15초로 증가)
@@ -72,12 +73,14 @@ async function fetchWithRetry(url: string, retries = 2): Promise<string> {
       }
 
       return await response.text();
-    } catch {
-      // Ignore error
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
       await new Promise(resolve => setTimeout(resolve, 1000 * (i + 1)));
     }
   }
-  throw new Error('Failed to fetch');
+  // 실패 원인을 남긴다 — 조용히 삼키면 벤더가 죽어도 알 수 없다
+  console.error(`[스크래핑] ❌ 실패: ${lastError} — ${url.substring(0, 120)}`);
+  throw new Error(`Failed to fetch: ${lastError}`);
 }
 
 /**
@@ -301,7 +304,14 @@ interface ProductIdentifier {
 
 
 
+// 네이버 쇼핑 검색 API(/v1/search/shop.json)는 2026-07-31 종료됐고 공식 대체가 없다.
+// 호출해도 404 SE05만 돌아오므로 막아둔다. 상용 스크래핑 API로 되살릴 때
+// 아래 매칭/필터 로직을 재사용할 수 있도록 함수는 남겨둔다.
+const NAVER_SHOP_API_DISCONTINUED = true;
+
 async function fetchNaverPrice(identifier: ProductIdentifier): Promise<VendorOffer | null> {
+  if (NAVER_SHOP_API_DISCONTINUED) return null;
+
   if (!NAVER_CLIENT_ID || !NAVER_CLIENT_SECRET) {
     return null;
   }
@@ -544,9 +554,13 @@ async function fetchAladinPrice(identifier: ProductIdentifier): Promise<VendorOf
     });
 
     const url = `http://www.aladin.co.kr/ttb/api/ItemSearch.aspx?${params.toString()}`;
-    // console.log(`[알라딘] API Request: ${url}`);
 
     const response = await fetch(url);
+    if (!response.ok) {
+      const body = (await response.text()).substring(0, 200);
+      console.error(`[알라딘] ❌ HTTP ${response.status}: ${body}`);
+      return null;
+    }
     const data = await response.json();
 
     if (!data.item || !Array.isArray(data.item) || data.item.length === 0) {
@@ -1151,18 +1165,6 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
 async function updateProductOffers(productId: string, offers: VendorOffer[]) {
   if (!supabase) return;
 
-  // 기존 offers 가져오기 (중복 체크용)
-  const { data: existingOffers } = await supabase
-    .from('lp_offers')
-    .select('id, url')
-    .eq('product_id', productId);
-
-  const existingUrls = new Set(
-    (existingOffers || [])
-      .map(o => o.url?.trim().toLowerCase())
-      .filter(Boolean)
-  );
-
   // URL 정규화 함수 (쿼리 파라미터 제거하여 비교)
   const normalizeUrl = (url: string): string => {
     try {
@@ -1174,7 +1176,9 @@ async function updateProductOffers(productId: string, offers: VendorOffer[]) {
     }
   };
 
-  // 중복 제거: 같은 URL이 이미 있으면 제외
+  // 중복 제거: 이번 배치 안에서만 URL 중복을 걸러낸다.
+  // 기존 DB URL과 대조하면, 아래 삭제-재삽입 과정에서 변화 없는 offer가
+  // "중복"으로 스킵된 뒤 삭제까지 되어 영구 유실된다.
   const uniqueOffers: VendorOffer[] = [];
   const seenNormalizedUrls = new Set<string>();
 
@@ -1182,9 +1186,8 @@ async function updateProductOffers(productId: string, offers: VendorOffer[]) {
     if (!offer.url) continue;
 
     const normalizedUrl = normalizeUrl(offer.url);
-    
-    // 이미 본 URL이거나 기존 DB에 있는 URL이면 스킵
-    if (seenNormalizedUrls.has(normalizedUrl) || existingUrls.has(normalizedUrl)) {
+
+    if (seenNormalizedUrls.has(normalizedUrl)) {
       console.log(`[중복 방지] 스킵: ${offer.url.substring(0, 60)}...`);
       continue;
     }
@@ -1192,12 +1195,6 @@ async function updateProductOffers(productId: string, offers: VendorOffer[]) {
     seenNormalizedUrls.add(normalizedUrl);
     uniqueOffers.push(offer);
   }
-
-  // 기존 offers 삭제 (전체 삭제 후 재삽입 방식)
-  await supabase
-    .from('lp_offers')
-    .delete()
-    .eq('product_id', productId);
 
   // URL 검증: 잘못된 링크 필터링
   const validOffers = uniqueOffers.filter(offer => {
@@ -1207,6 +1204,26 @@ async function updateProductOffers(productId: string, offers: VendorOffer[]) {
     }
     return true;
   });
+
+  // 이번 실행에서 실제로 결과를 얻은 채널만 삭제 후 재삽입한다.
+  // 벤더 API가 죽어 0건을 반환해도 그 채널의 기존 데이터는 보존된다.
+  // (네이버 쇼핑 검색 API는 2026-07-31 종료되어 재수집 불가 — 유실 시 복구 출처 없음)
+  const refreshedChannels = [...new Set(validOffers.map(o => o.channelId).filter(Boolean))];
+
+  if (refreshedChannels.length > 0) {
+    const { error: deleteError } = await supabase
+      .from('lp_offers')
+      .delete()
+      .eq('product_id', productId)
+      .in('channel_id', refreshedChannels);
+
+    if (deleteError) {
+      console.error(`[DB Error] Failed to clear offers for ${productId}:`, deleteError);
+      return;
+    }
+  } else {
+    console.log(`[DB Info] 수집 결과 0건 — ${productId}의 기존 offer를 그대로 보존합니다.`);
+  }
 
   // 고유하고 유효한 offers만 삽입
   if (validOffers.length > 0) {

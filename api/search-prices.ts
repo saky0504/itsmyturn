@@ -204,15 +204,14 @@ export default async function handler(
     }
 
     // 4. 검색 결과를 DB에 저장 (제품이 있고 offers가 있고 DB가 사용 가능할 때만)
-    if (productId && dbAvailable) {
+    // 결과가 0건이면 아무것도 건드리지 않는다. 벤더 API가 죽었을 때 기존 캐시를
+    // 지워버리면 재수집 경로가 없는 채널(naver 등)은 데이터가 영구 유실된다.
+    if (productId && dbAvailable && offers.length > 0) {
       try {
         // 기존 offers 업데이트를 위해 삭제 (vendor가 지정된 경우 해당 채널만 삭제)
         let deleteQuery: any = supabase.from('lp_offers').delete().eq('product_id', productId);
 
-        let targetChannel = identifier.vendor;
-        if (!targetChannel && offers.length > 0) {
-          targetChannel = offers[0].channelId || offers[0].vendorName;
-        }
+        const targetChannel = identifier.vendor || offers[0].channelId || offers[0].vendorName;
 
         if (targetChannel) {
           const channelMap: Record<string, string> = {
@@ -220,7 +219,9 @@ export default async function handler(
             'aladin': 'aladin',
             'yes24': 'yes24',
             'kyobo': 'kyobo',
-            'gimbab': 'gimbab'
+            'gimbab': 'gimbab',
+            'discogs': 'discogs',
+            'dope': 'dope'
           };
           const mappedChannel = channelMap[targetChannel] || targetChannel;
           deleteQuery = deleteQuery.eq('channel_id', mappedChannel);
@@ -321,6 +322,7 @@ export interface VendorOffer {
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 async function fetchWithRetry(url: string, retries = 1): Promise<string> {
+  let lastError = 'unknown';
   for (let i = 0; i <= retries; i++) {
     try {
       const controller = new AbortController();
@@ -345,10 +347,13 @@ async function fetchWithRetry(url: string, retries = 1): Promise<string> {
       clearTimeout(timeoutId);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return await response.text();
-    } catch {
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
       await new Promise(r => setTimeout(r, 1000));
     }
   }
+  // 조용히 빈 문자열을 반환하면 벤더가 죽어도 아무도 모른다 (네이버 쇼핑 API 3주 방치 사례)
+  console.error(`[가격 검색 API] ❌ 스크래핑 실패: ${lastError} — ${url.substring(0, 120)}`);
   return '';
 }
 
@@ -538,7 +543,15 @@ function isValidPrice(price: number): boolean {
   return price >= 15000;
 }
 
+// 네이버 쇼핑 검색 API(/v1/search/shop.json)는 2026-07-31 종료됐고 공식 대체가 없다.
+// (NAVER API HUB 미이관, 쇼핑인사이트는 트렌드 비율만 반환, 커머스 API는 자사 스토어 전용)
+// 호출해도 404 SE05만 돌아오므로 막아둔다. 상용 스크래핑 API로 되살릴 때
+// 아래 매칭/필터 로직을 그대로 재사용할 수 있도록 함수는 남겨둔다.
+const NAVER_SHOP_API_DISCONTINUED = true;
+
 async function fetchNaverPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+  if (NAVER_SHOP_API_DISCONTINUED) return [];
+
   const NAVER_CLIENT_ID = process.env.NAVER_CLIENT_ID;
   const NAVER_CLIENT_SECRET = process.env.NAVER_CLIENT_SECRET;
   if (!NAVER_CLIENT_ID || !NAVER_CLIENT_SECRET) return [];
@@ -619,8 +632,13 @@ async function fetchAladinPrice(identifier: ProductIdentifier): Promise<VendorOf
 
   const searchAladin = async (query: string, target: 'Music' | 'Used' = 'Music') => {
     try {
-      const url = `http://www.aladin.co.kr/ttb/api/ItemSearch.aspx?ttbkey=${aladinTtbKey}&QueryType=Keyword&Query=${encodeURIComponent(query)}&MaxResults=5&start=1&SearchTarget=${target}&Output=JS&Version=20131101`;
+      const url = `http://www.aladin.co.kr/ttb/api/ItemSearch.aspx?ttbkey=${aladinTtbKey}&QueryType=Keyword&Query=${encodeURIComponent(query)}&MaxResults=5&start=1&SearchTarget=${target}&OptResult=usedList&Output=JS&Version=20131101`;
       const res = await fetch(url);
+      if (!res.ok) {
+        const body = (await res.text()).substring(0, 200);
+        console.error(`[가격 검색 API] ❌ 알라딘 HTTP ${res.status} (${target}): ${body}`);
+        return [];
+      }
       const data = await res.json();
 
       const offers: VendorOffer[] = [];
@@ -645,6 +663,21 @@ async function fetchAladinPrice(identifier: ProductIdentifier): Promise<VendorOf
           inStock: !isAladinOos,
           badge: status.badge,
         });
+
+        // 회원 중고 매물 (usedList.userUsed) — 새 상품과 별도 offer로 노출
+        const userUsed = item.subInfo?.usedList?.userUsed;
+        if (userUsed?.itemCount > 0 && isValidPrice(userUsed.minPrice)) {
+          offers.push({
+            vendorName: '알라딘 중고',
+            channelId: 'aladin',
+            basePrice: userUsed.minPrice,
+            shippingFee: 0,
+            shippingPolicy: `중고 ${userUsed.itemCount}건`,
+            url: (userUsed.link || item.link).replace(/&amp;/g, '&'),
+            inStock: true,
+            badge: 'used',
+          });
+        }
       }
       return offers;
     } catch (e) { return []; }
@@ -916,7 +949,10 @@ async function fetchBunjangPrice(identifier: ProductIdentifier): Promise<VendorO
     });
     clearTimeout(timeoutId);
 
-    if (!res.ok) return [];
+    if (!res.ok) {
+      console.error(`[가격 검색 API] ❌ 번개장터 HTTP ${res.status}`);
+      return [];
+    }
     const data = await res.json();
     const items: any[] = data.list || [];
 
@@ -1012,6 +1048,138 @@ async function fetchBunjangPrice(identifier: ProductIdentifier): Promise<VendorO
   } catch (e) { return []; }
 }
 
+// 환율 캐시 (통화별 1시간) — Discogs 최저가를 KRW로 환산할 때 사용
+const fxCache = new Map<string, { rate: number; ts: number }>();
+const FX_TTL_MS = 60 * 60 * 1000;
+
+async function getKrwRate(currency: string): Promise<number | null> {
+  if (currency === 'KRW') return 1;
+  const cached = fxCache.get(currency);
+  if (cached && Date.now() - cached.ts < FX_TTL_MS) return cached.rate;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(`https://api.frankfurter.dev/v1/latest?base=${currency}&symbols=KRW`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) {
+      console.error(`[가격 검색 API] ❌ 환율 조회 HTTP ${res.status} (${currency})`);
+      return cached?.rate ?? null;
+    }
+    const data = await res.json();
+    const rate = data?.rates?.KRW;
+    if (typeof rate !== 'number' || rate <= 0) return cached?.rate ?? null;
+    fxCache.set(currency, { rate, ts: Date.now() });
+    return rate;
+  } catch {
+    return cached?.rate ?? null;
+  }
+}
+
+async function fetchDiscogsPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+  const token = process.env.DISCOGS_TOKEN;
+  const releaseId = identifier.discogsId;
+  if (!token || !releaseId) return [];
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(`https://api.discogs.com/marketplace/stats/${releaseId}?curr_abbr=USD`, {
+      headers: {
+        'Authorization': `Discogs token=${token}`,
+        'User-Agent': 'itsmyturn/1.0 +https://itsmyturn.app',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      // 404는 마켓플레이스 미등록 릴리즈로 정상 케이스
+      if (res.status !== 404) {
+        console.error(`[가격 검색 API] ❌ Discogs HTTP ${res.status} (release ${releaseId})`);
+      }
+      return [];
+    }
+
+    const stats = await res.json();
+    const numForSale: number = stats?.num_for_sale || 0;
+    const lowest = stats?.lowest_price;
+    if (stats?.blocked_from_sale || numForSale === 0 || !lowest?.value) return [];
+
+    const rate = await getKrwRate(lowest.currency || 'USD');
+    if (!rate) return [];
+
+    // 100원 단위 반올림 — 환율 소수점 노이즈 제거
+    const krwPrice = Math.round((lowest.value * rate) / 100) * 100;
+    if (!isValidPrice(krwPrice)) return [];
+
+    return [{
+      vendorName: 'Discogs',
+      channelId: 'discogs',
+      basePrice: krwPrice,
+      shippingFee: 0,
+      shippingPolicy: `해외배송 별도 · 판매 ${numForSale}건`,
+      url: `https://www.discogs.com/sell/release/${releaseId}`,
+      inStock: true,
+      badge: 'used',
+    }];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDopePrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+  const searchDope = async (query: string) => {
+    try {
+      const url = `https://doperecord.com/product/search.html?keyword=${encodeURIComponent(query)}`;
+      const html = await fetchWithRetry(url);
+      if (!html) return [];
+
+      const $ = cheerio.load(html);
+      const offers: VendorOffer[] = [];
+
+      $('.prdList > li').slice(0, 5).each((_, el) => {
+        const item = $(el);
+        // 상품명은 썸네일 img alt가 가장 깨끗함 ("상품명 :" 접두어 없음)
+        const title = (item.find('.thumbnail img').attr('alt') || item.find('.name a').text().replace(/상품명\s*:/, '')).trim();
+
+        // 가격은 ec-data-price 속성이 정본 (스펙 리스트는 "판매가" 라벨 span과 섞여 있음)
+        let priceText = item.find('.description').attr('ec-data-price') || '';
+        if (!priceText) {
+          priceText = item.find('ul.spec li span').filter((_, s) => $(s).text().includes('원')).first().text();
+        }
+
+        const price = extractNumber(priceText);
+        const link = item.find('.name a').attr('href') || item.find('a').attr('href');
+
+        if (!title || !link || !isValidPrice(price)) return;
+        if (!isValidLpMatch(title, identifier)) return;
+
+        const status = parseStatusFlags(title);
+        const isDopeOos = item.find('img[alt="품절"]').length > 0;
+        const inStock = price > 0 && !isDopeOos;
+
+        offers.push({
+          vendorName: '도프레코드',
+          channelId: 'dope',
+          basePrice: price,
+          shippingFee: 0,
+          shippingPolicy: '조건부 무료',
+          url: link.startsWith('http') ? link : `https://doperecord.com${link}`,
+          inStock,
+          badge: status.badge,
+        });
+      });
+      return offers;
+    } catch { return []; }
+  };
+
+  // 도프 검색은 "LP" 접미어가 들어가면 매칭 실패가 잦음 (타이틀이 "3xLP" 형태)
+  return await searchDope(`${identifier.artist} ${identifier.title}`);
+}
+
 export async function collectPricesForProduct(identifier: ProductIdentifier): Promise<VendorOffer[]> {
   const { vendor } = identifier;
   const offers: VendorOffer[] = [];
@@ -1028,6 +1196,10 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
     return await fetchGimbabPrice(identifier);
   } else if (vendor === 'bunjang') {
     return await fetchBunjangPrice(identifier);
+  } else if (vendor === 'discogs') {
+    return await fetchDiscogsPrice(identifier);
+  } else if (vendor === 'dope') {
+    return await fetchDopePrice(identifier);
   } else {
     const results = await Promise.allSettled([
       fetchNaverPrice(identifier),
@@ -1036,6 +1208,8 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
       fetchKyoboPrice(identifier),
       fetchGimbabPrice(identifier),
       fetchBunjangPrice(identifier),
+      fetchDiscogsPrice(identifier),
+      fetchDopePrice(identifier),
     ]);
     for (const res of results) {
       if (res.status === 'fulfilled') offers.push(...res.value);
