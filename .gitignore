@@ -159,3 +159,8 @@ SUPABASE_SETUP_GUIDE.md
 supabase-setup.sql
 .env*.local
 test-admin-api.ts
+
+# 작업용 임시 디렉터리
+.tmp/
+# oh-my-claudecode 세션 상태
+.omc/
