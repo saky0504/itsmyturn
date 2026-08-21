@@ -310,7 +310,8 @@ export function LpHome() {
         let hasChanges = false;
         
         for (const product of featuredProducts) {
-          const vendors = ['naver', 'aladin', 'yes24', 'kyobo', 'gimbab'];
+          // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
+          const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'discogs', 'dope'];
           for (const vendor of vendors) {
             try {
               const result = await searchPrices({

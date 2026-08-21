@@ -43,7 +43,8 @@ export function LpProductDetail() {
   const handleManualRefresh = async () => {
     if (!product || isRefreshing || isSearchingPrice) return;
     setIsRefreshing(true);
-    const vendors = ['naver', 'aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang'];
+    // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
+    const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang', 'discogs', 'dope'];
     for (const vendor of vendors) {
       try {
         await searchPrices({
@@ -110,7 +111,8 @@ export function LpProductDetail() {
       hasAutoSearched.current = true;
       setIsRefreshing(true);
 
-      const vendors = ['naver', 'aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang'];
+      // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
+      const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang', 'discogs', 'dope'];
 
       const fetchSequentially = async () => {
         for (const vendor of vendors) {
