@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { apiUrl } from '../../lib/platform';
 
 interface SearchResult {
   discogs_id: string;
@@ -43,7 +44,7 @@ export function SubmitLpModal({ onClose }: { onClose: () => void }) {
     setError(null);
     setBusy(true);
     try {
-      const res = await fetch('/api/lp-submit', {
+      const res = await fetch(apiUrl('/api/lp-submit'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'create', discogs_id: discogsId }),
@@ -85,7 +86,7 @@ export function SubmitLpModal({ onClose }: { onClose: () => void }) {
     setResults([]);
     setSearchedOnce(true);
     try {
-      const res = await fetch('/api/lp-submit', {
+      const res = await fetch(apiUrl('/api/lp-submit'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'search', query: q }),

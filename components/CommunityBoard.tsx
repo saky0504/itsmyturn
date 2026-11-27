@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Send, MessageCircle, Heart, User, RefreshCw } from 'lucide-react';
+import { X, Send, MessageCircle, Heart, User, RefreshCw, Flag } from 'lucide-react';
 import { Button } from './ui/button';
 import { supabase, type Comment } from '../src/lib/supabase';
 import { toast } from 'sonner';
+import { useCommentReports } from '../src/lib/commentReports';
 
 interface CommunityBoardProps {
   isOpen: boolean;
@@ -11,7 +12,9 @@ interface CommunityBoardProps {
 }
 
 export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
-  const [comments, setComments] = useState<Comment[]>([]);
+  const [allComments, setComments] = useState<Comment[]>([]);
+  const { hiddenIds, reportComment } = useCommentReports();
+  const comments = allComments.filter(c => !hiddenIds.has(c.id));
   const [newComment, setNewComment] = useState('');
   const [username, setUsername] = useState('');
   const [showUsernameInput, setShowUsernameInput] = useState(true);
@@ -157,7 +160,7 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
       }
 
       // Update local state
-      setComments(comments.map(c => 
+      setComments(prev => prev.map(c => 
         c.id === commentId ? { ...c, likes: c.likes + 1 } : c
       ));
     } catch (error) {
@@ -336,6 +339,14 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
                             <p className="text-xs text-gray-500">{formatTimestamp(comment.created_at)}</p>
                           </div>
                         </div>
+                        <button
+                          onClick={() => reportComment(comment.id)}
+                          aria-label="댓글 신고"
+                          title="신고"
+                          className="p-1 text-gray-300 hover:text-red-500 transition-colors"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                       
                       <p className="text-sm text-gray-800 whitespace-pre-wrap break-words mb-2">

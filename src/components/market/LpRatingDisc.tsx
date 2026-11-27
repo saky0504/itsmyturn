@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { RotateCcw } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { isIosApp } from '../../lib/platform';
 import { useAuth } from '../../contexts/AuthContext';
 import { signInWithGoogle } from '../../lib/auth';
 import { useNativeFeatures } from '../../hooks/useNativeFeatures';
@@ -24,6 +26,7 @@ function scoreToColor(score: number): string {
 export function LpRatingDisc({ productId }: LpRatingDiscProps) {
   const { user } = useAuth();
   const { hapticMedium } = useNativeFeatures();
+  const navigate = useNavigate();
   const { myScore, avg, count, isLoading, isSaving, setScore, clearScore } = useLpRating(productId);
 
   const discRef = useRef<HTMLDivElement>(null);
@@ -195,10 +198,15 @@ export function LpRatingDisc({ productId }: LpRatingDiscProps) {
 
           {!user ? (
             <button
-              onClick={() => signInWithGoogle(window.location.pathname)}
+              onClick={() => {
+                const path = window.location.pathname;
+                // iOS 앱은 Apple 로그인도 함께 제공해야 하므로 선택 화면으로 보낸다
+                if (isIosApp()) navigate(`/profile?next=${encodeURIComponent(path)}`);
+                else signInWithGoogle(path);
+              }}
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted transition-colors"
             >
-              <GoogleIconMono className="w-3.5 h-3.5 text-muted-foreground" />
+              {!isIosApp() && <GoogleIconMono className="w-3.5 h-3.5 text-muted-foreground" />}
               로그인하고 별점
             </button>
           ) : hasMyRating ? (

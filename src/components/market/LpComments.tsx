@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { Send, ChevronUp, ChevronDown, RefreshCw, Pencil, ShieldCheck } from 'lucide-react';
+import { Send, ChevronUp, ChevronDown, RefreshCw, Pencil, ShieldCheck, Flag } from 'lucide-react';
 import { supabase, type Comment } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserAvatar } from '../auth/UserAvatar';
 import { toast } from 'sonner';
+import { useCommentReports } from '../../lib/commentReports';
 
 interface LpCommentsProps {
   productId: string;
@@ -16,6 +17,8 @@ type VoteValue = -1 | 1;
 
 export function LpComments({ productId, productTitle, productArtist }: LpCommentsProps) {
   const { user, profile } = useAuth();
+  const { hiddenIds, reportComment } = useCommentReports();
+  const isOwnComment = (c: CommentWithScore) => !!user && (c as { user_id?: string | null }).user_id === user.id;
   const [comments, setComments] = useState<CommentWithScore[]>([]);
   const [myVotes, setMyVotes] = useState<Record<string, VoteValue>>({});
   const [newComment, setNewComment] = useState('');
@@ -270,6 +273,8 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
     return colors[idx];
   };
 
+  const visibleComments = comments.filter(c => !hiddenIds.has(c.id));
+
   return (
     <section className="space-y-3">
       {/* 섹션 헤더 */}
@@ -379,7 +384,7 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
 
       {/* 댓글 목록 */}
       <div className="space-y-3">
-        {isRefreshing && comments.length === 0 ? (
+        {isRefreshing && visibleComments.length === 0 ? (
           <div className="text-center py-10">
             <RefreshCw className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3 animate-spin" />
             <p className="text-sm text-muted-foreground/60">불러오는 중...</p>
@@ -390,7 +395,7 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
             <p className="text-xs text-muted-foreground/40 mt-1">첫 번째 의견을 남겨보세요</p>
           </div>
         ) : (
-          comments.map((comment) => {
+          visibleComments.map((comment) => {
             const score = comment.score ?? 0;
             const myVote = myVotes[comment.id];
             const scoreColor =
@@ -440,6 +445,16 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
                       <div className="flex items-baseline gap-2 mb-0.5">
                         <span className="text-sm font-semibold text-foreground truncate">{comment.author}</span>
                         <span className="text-[11px] text-muted-foreground/60 flex-shrink-0">{formatTimestamp(comment.created_at)}</span>
+                        {!isOwnComment(comment) && (
+                          <button
+                            onClick={() => reportComment(comment.id)}
+                            aria-label="댓글 신고"
+                            title="신고"
+                            className="ml-auto flex-shrink-0 p-1 -m-1 text-muted-foreground/40 hover:text-red-500 transition-colors"
+                          >
+                            <Flag className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                       <p className="text-sm text-foreground/90 whitespace-pre-wrap break-words leading-relaxed">
                         {comment.message}

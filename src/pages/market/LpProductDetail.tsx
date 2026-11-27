@@ -11,6 +11,7 @@ import { Button } from '../../../components/ui/button';
 import { MarketHeader } from '../../components/market/MarketHeader';
 import { LpComments } from '../../components/market/LpComments';
 import { ShareButton } from '../../components/market/ShareButton';
+import { publicOrigin } from '../../lib/platform';
 import { LpRatingDisc } from '../../components/market/LpRatingDisc';
 import {
   buildAffiliateUrl,
@@ -234,7 +235,7 @@ export function LpProductDetail() {
           <ShareButton
             title={metaTitle}
             text=""
-            url={typeof window !== 'undefined' ? window.location.href.split('?')[0] : `https://itsmyturn.app/market/lp/${product.id}`}
+            url={`${publicOrigin()}/market/lp/${product.id}`}
           />
         </div>
 

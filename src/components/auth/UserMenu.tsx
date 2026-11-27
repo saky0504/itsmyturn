@@ -6,6 +6,7 @@ import { signInWithGoogle, signOut } from '../../lib/auth';
 import { GoogleIconMono } from './GoogleIconMono';
 import { UserAvatar } from './UserAvatar';
 import { toast } from 'sonner';
+import { isIosApp } from '../../lib/platform';
 
 interface UserMenuProps {
   size?: 'sm' | 'md';
@@ -33,6 +34,11 @@ export function UserMenu({ size = 'sm' }: UserMenuProps = {}) {
   }, []);
 
   const handleLogin = async () => {
+    if (isIosApp()) {
+      // iOS 앱은 Apple 로그인도 함께 제공해야 하므로 선택 화면으로 보낸다
+      navigate(`/profile?next=${encodeURIComponent(location.pathname + location.search)}`);
+      return;
+    }
     try {
       await signInWithGoogle(location.pathname + location.search);
     } catch (err) {
@@ -62,9 +68,9 @@ export function UserMenu({ size = 'sm' }: UserMenuProps = {}) {
       <button
         onClick={handleLogin}
         className={`relative ${sz.box} bg-white/80 rounded-full backdrop-blur-sm flex items-center justify-center text-gray-700 hover:bg-white hover:text-gray-900 transition-colors`}
-        aria-label="Google로 로그인"
+        aria-label="로그인"
       >
-        <GoogleIconMono className={sz.icon} />
+        {isIosApp() ? <UserIcon className={sz.icon} /> : <GoogleIconMono className={sz.icon} />}
       </button>
     );
   }

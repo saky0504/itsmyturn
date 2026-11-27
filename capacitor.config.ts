@@ -2,17 +2,13 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.vinylplayer.app',
-  appName: 'Vinyl Player',
+  appName: "It's My Turn",
   webDir: 'dist',
   server: {
-    androidScheme: 'https',
-    cleartext: true,
-    allowNavigation: ['*']
+    androidScheme: 'https'
   },
   android: {
-    allowMixedContent: true,
-    captureInput: true,
-    webContentsDebuggingEnabled: true
+    captureInput: true
   },
   plugins: {
     SplashScreen: {

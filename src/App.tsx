@@ -4,6 +4,7 @@ import { HelmetProvider } from 'react-helmet-async';
 import { Toaster } from '../components/ui/sonner';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { AuthProvider } from './contexts/AuthContext';
+import { NativeAuthListener } from './components/native/NativeAuthListener';
 
 // Lazy load all heavy components for better initial load performance
 const VinylPlayer = lazy(() => import('../components/VinylPlayer').then(module => ({ default: module.VinylPlayer })));
@@ -31,6 +32,7 @@ export default function App() {
     <ErrorBoundary>
     <BrowserRouter>
     <AuthProvider>
+      <NativeAuthListener />
       <Routes>
         <Route
           path="/"

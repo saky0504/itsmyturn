@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
 import { MessageCircle } from 'lucide-react';
 import { Track } from '@/hooks/useArchiveMusic';
+import { publicOrigin } from '@/lib/platform';
 
 interface TrackInfoModalProps {
     isMobile: boolean;
@@ -141,7 +142,7 @@ export function TrackInfoModal({
                     <div className="flex items-center justify-center gap-1.5 text-xs flex-wrap">
                         <button
                             onClick={() => {
-                                const url = window.location.origin + '/privacy-policy.html';
+                                const url = publicOrigin() + '/privacy-policy.html';
                                 openInAppBrowser(url);
                             }}
                             className="text-gray-500 hover:text-gray-700 underline transition-colors bg-transparent border-none cursor-pointer p-0 font-[inherit] text-xs"
@@ -151,7 +152,7 @@ export function TrackInfoModal({
                         <span className="text-gray-400">•</span>
                         <button
                             onClick={() => {
-                                const url = window.location.origin + '/terms-of-service.html';
+                                const url = publicOrigin() + '/terms-of-service.html';
                                 openInAppBrowser(url);
                             }}
                             className="text-gray-500 hover:text-gray-700 underline transition-colors bg-transparent border-none cursor-pointer p-0 font-[inherit] text-xs"

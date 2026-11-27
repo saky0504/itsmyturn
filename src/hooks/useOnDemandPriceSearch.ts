@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { apiUrl } from '../lib/platform';
 
 export interface PriceOffer {
   vendorName: string;
@@ -64,7 +65,7 @@ export const useOnDemandPriceSearch = (): UseOnDemandPriceSearchResult => {
     setError(null);
 
     try {
-      const response = await fetch('/api/search-prices', {
+      const response = await fetch(apiUrl('/api/search-prices'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

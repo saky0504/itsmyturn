@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { Settings, LogOut, ShieldCheck, Award, Trophy, Star, Stars, MessageSquare, Lock, ArrowLeft, X, Check, type LucideIcon } from 'lucide-react';
+import { Settings, LogOut, ShieldCheck, Award, Trophy, Star, Stars, MessageSquare, Lock, ArrowLeft, X, Check, Trash2, type LucideIcon } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { signInWithGoogle, signOut } from '../lib/auth';
+import { signInWithGoogle, signInWithApple, signOut, deleteMyAccount } from '../lib/auth';
+import { isIosApp } from '../lib/platform';
 import { supabase } from '../lib/supabase';
 import { toast } from 'sonner';
 import { UserAvatar } from '../components/auth/UserAvatar';
@@ -65,6 +66,34 @@ export function ProfilePage() {
   const [draftName, setDraftName] = useState('');
   const [draftAvatar, setDraftAvatar] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [searchParams] = useSearchParams();
+  // 다른 화면에서 로그인하러 온 경우 로그인 후 돌아갈 경로
+  const nextParam = searchParams.get('next');
+  const loginNext = nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/profile';
+
+  const handleLogin = async (provider: 'google' | 'apple') => {
+    try {
+      if (provider === 'apple') await signInWithApple(loginNext);
+      else await signInWithGoogle(loginNext);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '로그인에 실패했습니다');
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!window.confirm('계정을 삭제할까요?\n프로필, 별점, 평판, 업적이 영구 삭제되며 되돌릴 수 없습니다.')) return;
+    setIsDeleting(true);
+    try {
+      await deleteMyAccount();
+      toast.success('계정이 삭제되었습니다');
+      navigate('/', { replace: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '계정 삭제에 실패했습니다');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   const googleAvatarUrl = (user?.user_metadata?.avatar_url as string | undefined) || null;
 
@@ -179,13 +208,26 @@ export function ProfilePage() {
           </button>
           <div className="text-center space-y-6 py-8">
             <h1 className="text-2xl font-bold text-foreground">로그인이 필요합니다</h1>
-            <p className="text-sm text-muted-foreground">프로필을 확인하려면 Google 계정으로 로그인해주세요.</p>
-            <button
-              onClick={() => signInWithGoogle('/profile')}
-              className="inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground px-6 py-3 text-sm font-semibold hover:bg-primary/90 transition-colors"
-            >
-              Google로 로그인
-            </button>
+            <p className="text-sm text-muted-foreground">별점과 프로필 기능을 사용하려면 로그인해주세요.</p>
+            <div className="flex flex-col items-center gap-3">
+              {isIosApp() && (
+                <button
+                  onClick={() => handleLogin('apple')}
+                  className="inline-flex items-center justify-center gap-2 w-64 rounded-full bg-black text-white px-6 py-3 text-sm font-semibold hover:bg-black/85 transition-colors"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
+                    <path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.77-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.77 2.28-1.61 2.79-.41 6.92 1.16 9.18.77 1.11 1.68 2.35 2.88 2.31 1.16-.05 1.6-.75 3-.75s1.79.75 3.01.72c1.24-.02 2.03-1.13 2.79-2.24.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.44-3.68zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.78-.97 2.83 1.03.08 2.07-.52 2.71-1.29z" />
+                  </svg>
+                  Apple로 로그인
+                </button>
+              )}
+              <button
+                onClick={() => handleLogin('google')}
+                className="inline-flex items-center justify-center w-64 rounded-full bg-primary text-primary-foreground px-6 py-3 text-sm font-semibold hover:bg-primary/90 transition-colors"
+              >
+                Google로 로그인
+              </button>
+            </div>
             <Link to="/" className="block text-sm text-muted-foreground hover:text-foreground transition-colors">
               홈으로 돌아가기
             </Link>
@@ -334,6 +376,18 @@ export function ProfilePage() {
                     </p>
                   )}
                 </div>
+              </div>
+
+              {/* 계정 삭제 */}
+              <div className="pt-4 border-t border-border/60">
+                <button
+                  onClick={handleDeleteAccount}
+                  disabled={isDeleting}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {isDeleting ? '삭제 중...' : '계정 삭제'}
+                </button>
               </div>
             </div>
           )}
