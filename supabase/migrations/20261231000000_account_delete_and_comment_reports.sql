@@ -33,10 +33,16 @@ create table if not exists public.comment_reports (
   comment_id uuid not null references public.comments(id) on delete cascade,
   reporter_id uuid default auth.uid() references public.profiles(id) on delete set null,
   reason text not null check (reason in ('spam', 'abuse', 'sexual', 'other')),
+  -- 신고자가 계정을 삭제하면 reporter_id 가 null 이 되므로, 비로그인 신고 여부는 따로 기록한다.
+  anonymous boolean not null default (auth.uid() is null),
   created_at timestamptz not null default now(),
-  -- 로그인 사용자는 댓글당 한 번 (비로그인 신고는 reporter_id 가 null 이라 제한되지 않는다)
+  -- 로그인 사용자는 댓글당 한 번
   unique (comment_id, reporter_id)
 );
+
+-- 비로그인 신고는 누가 했는지 구분할 수 없으므로 댓글당 한 건만 남긴다 (도배 방지).
+create unique index if not exists comment_reports_anonymous_key
+  on public.comment_reports (comment_id) where anonymous;
 
 create index if not exists comment_reports_created_at_idx on public.comment_reports (created_at desc);
 create index if not exists comment_reports_reporter_idx on public.comment_reports (reporter_id);

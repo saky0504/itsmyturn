@@ -185,7 +185,9 @@ export default async function handler(
       case 'listCommentReports':
         result = await adminSupabase
           .from('comment_reports')
-          .select('id, comment_id, reason, created_at, comment:comments(author, message, created_at)')
+          .select('id, comment_id, reason, anonymous, created_at, comment:comments(author, message, created_at)')
+          // 비로그인 신고가 몰려도 로그인 사용자의 신고가 한도 밖으로 밀리지 않게 한다
+          .order('anonymous', { ascending: true })
           .order('created_at', { ascending: false })
           .limit(500);
         break;

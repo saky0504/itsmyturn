@@ -8,8 +8,12 @@ interface ReportRow {
   comment_id: string;
   reason: string;
   created_at: string;
+  anonymous: boolean;
   comment: { author: string; message: string; created_at: string } | null;
 }
+
+// api/admin/db.ts 의 listCommentReports 조회 한도와 같은 값
+const REPORT_LIMIT = 500;
 
 const REASON_LABEL: Record<string, string> = {
   spam: '스팸·광고',
@@ -29,6 +33,12 @@ async function fetchAdminApi(action: string, payload: Record<string, unknown>) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => null);
+    if (res.status === 401) {
+      // 토큰 만료: 다시 불러오면 로그인 화면이 나온다 (AdminApp 과 같은 처리)
+      sessionStorage.removeItem('admin_auth');
+      sessionStorage.removeItem('admin_token');
+      window.location.reload();
+    }
     throw new Error(err?.error || `API ${res.status}`);
   }
   return res.json();
@@ -56,7 +66,7 @@ export function ReportsAdmin() {
     load();
   }, []);
 
-  // 댓글별로 묶는다. rows 가 최신순이므로 그룹도 최근 신고순이다.
+  // 댓글별로 묶는다. 서버가 로그인 사용자의 신고를 먼저, 그다음 최신순으로 준다.
   const groups = useMemo(() => {
     const map = new Map<string, ReportRow[]>();
     rows.forEach(r => map.set(r.comment_id, [...(map.get(r.comment_id) || []), r]));
@@ -84,6 +94,11 @@ export function ReportsAdmin() {
           새로고침
         </Button>
       </div>
+      {rows.length >= REPORT_LIMIT && (
+        <p className="px-4 py-2 text-xs text-amber-700 bg-amber-50 border-b border-gray-200">
+          신고가 많아 {REPORT_LIMIT}건까지만 표시합니다. 처리한 뒤 새로고침하세요.
+        </p>
+      )}
       {groups.length === 0 ? (
         <p className="text-center py-12 text-sm text-gray-500">{isLoading ? '불러오는 중...' : '신고된 댓글이 없습니다'}</p>
       ) : (
@@ -94,7 +109,7 @@ export function ReportsAdmin() {
                 <p className="text-sm font-medium text-gray-900">{reports[0].comment?.author}</p>
                 <p className="text-sm text-gray-800 whitespace-pre-wrap break-words">{reports[0].comment?.message}</p>
                 <p className="text-xs text-gray-500">
-                  신고 {reports.length}건 ({[...new Set(reports.map(r => REASON_LABEL[r.reason] || r.reason))].join(', ')}) · 최근{' '}
+                  신고 {reports.length}건{reports.every(r => r.anonymous) && ' · 비로그인'} ({[...new Set(reports.map(r => REASON_LABEL[r.reason] || r.reason))].join(', ')}) · 최근{' '}
                   {new Date(reports[0].created_at).toLocaleString('ko-KR')}
                 </p>
               </div>
