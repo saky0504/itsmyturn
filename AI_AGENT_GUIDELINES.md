@@ -18,7 +18,7 @@ The project is built as a cross-platform application targeting Web, iOS, and And
 ### Frontend Application (Web & Mobile Hybrid)
 - **Framework:** React 18, Vite 5, TypeScript 5.2.
 - **Styling:** Tailwind CSS v4, `shadcn/ui` components, `framer-motion`/`motion` for animations.
-- **Mobile runtime:** Capacitor 7 (`@capacitor/core`, `/android`, `/ios`) and various native plugins (Push Notifications, Haptics, Browser, Share, In-App Review).
+- **Mobile runtime:** Capacitor 8 (`@capacitor/core`, `/android`, `/ios`) and various native plugins (Haptics, Browser, Share, In-App Review).
 - **Core routes:** 
   - Standard App: `src/App.tsx`, `src/main.tsx`
   - Admin App: `src/AdminApp.tsx`, `src/admin.tsx`

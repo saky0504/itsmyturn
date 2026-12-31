@@ -1,10 +1,15 @@
 # iOS 앱 빌드·출시 설정
 
-`ios/` 는 Capacitor 7 템플릿(CocoaPods)으로 만든 프로젝트다. 웹 빌드 결과(`dist`)를 앱 안에 담아 실행한다.
+`ios/` 는 Capacitor 8 템플릿(CocoaPods, UIScene 방식)으로 만든 프로젝트다. 웹 빌드 결과(`dist`)를 앱 안에 담아 실행한다.
 
 ## 1. Mac 에서 빌드
 
-필요한 것: Xcode 26 이상(App Store 업로드 요건), Node 20 이상, CocoaPods(`brew install cocoapods`).
+필요한 것: Xcode 26 또는 27, Node 22 이상, CocoaPods(`brew install cocoapods`). 앱은 iOS 15 이상에서 실행된다.
+
+- Xcode 25 이하는 쓸 수 없다. Capacitor 8 과 App Store 업로드 모두 Xcode 26 이상을 요구한다.
+- Xcode 27(iOS 27 SDK)로 빌드한 앱은 UIScene 방식이 아니면 실행되지 않는다. 그래서 `SceneDelegate.swift` 와
+  Info.plist 의 `UIApplicationSceneManifest` 가 필요하다. 지우지 않는다.
+- CocoaPods 를 쓰는 이유: `@capacitor-community/apple-sign-in` 7.1.0 의 SPM 설정이 Capacitor 7 에 고정되어 있다.
 
 ```bash
 npm ci
@@ -46,6 +51,7 @@ Supabase Apple provider 의 Client IDs, Vercel 환경변수 `APPLE_CLIENT_ID`.
 ## 4. 로그인 구조
 
 - **Google**: 앱 웹뷰에서는 막히므로 시스템 브라우저로 열고 `itsmyturn://auth/callback?code=...` 로 돌아온다(PKCE).
+  iOS 는 이 주소를 `SceneDelegate` 로 받아 Capacitor 의 `appUrlOpen` / `getLaunchUrl` 로 넘기고,
   `src/lib/auth.ts` 의 `completeNativeLogin` 이 처리한다.
 - **Apple**: iOS 네이티브 시트로 받은 토큰을 `signInWithIdToken` 에 넘긴다. iOS 앱에서만 보인다.
 - 웹은 기존 방식 그대로다.
@@ -59,3 +65,11 @@ Supabase Apple provider 의 Client IDs, Vercel 환경변수 `APPLE_CLIENT_ID`.
 
 APNs·Firebase 설정과 서버 발송이 없어 플러그인을 뺐다. 추가할 때는 `@capacitor/push-notifications` 설치,
 `AppDelegate` 의 토큰 전달, Push Notifications capability, 토큰 저장·발송 서버를 함께 만든다.
+
+## 7. Android 변경 사항
+
+iOS 때문에 Capacitor 8 로 올리면서 Android 요구 버전도 바뀌었다. `applicationId` 는 그대로다.
+
+- minSdk 24(Android 7.0), compileSdk·targetSdk 36, Android Gradle Plugin 8.13.0, Gradle 8.14.3
+- Android Studio 2025.2.1 이상, JDK 21
+- 평문(http) 통신 허용 설정을 제거했다. 앱이 쓰는 주소는 모두 https 다.
