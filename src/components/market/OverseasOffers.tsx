@@ -157,9 +157,8 @@ export function OverseasOffers({ offers, discogsOffers, isLoading, checkedAt }: 
             {offers.length > 0 && <li>해외 판매처 상품 정보: Shopify Catalog</li>}
             {discogsOffers.length > 0 && (
               <li>
-                Discogs 가격 정보: Data provided by{' '}
-                <a href={discogsOffers[0].url} target="_blank" rel="noopener" className="underline">Discogs</a>. This application uses
-                Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.
+                가격 정보 출처:{' '}
+                <a href={discogsOffers[0].url} target="_blank" rel="noopener" className="underline">Discogs</a>
               </li>
             )}
           </ul>
