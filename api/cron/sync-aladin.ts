@@ -1,6 +1,11 @@
 import { upsertProductMetadataSafe, delay } from '../../api-lib/db-ingest';
+import { isCronAuthorized } from '../../api-lib/cron-auth.js';
 
 export async function GET(request: Request) {
+    if (!isCronAuthorized(request.headers.get('authorization'))) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    }
+
     try {
         const TTB_KEY = process.env.VITE_ALADIN_TTB_KEY || process.env.ALADIN_TTB_KEY;
         if (!TTB_KEY) {
