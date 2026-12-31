@@ -4,7 +4,7 @@ import { Button } from '../ui/button';
 import { toast } from 'sonner';
 import { createClient } from '@supabase/supabase-js';
 import { X, RefreshCw, Plus, ArrowUp, Combine, Trash2, Download } from 'lucide-react';
-import { fetchAdminApi } from '../../src/lib/adminApi';
+import { AdminApiError, fetchAdminApi } from '../../src/lib/adminApi';
 
 // Admin 전용 Supabase 클라이언트 (읽기 전용, RLS 적용)
 const adminSupabase = createClient(
@@ -12,8 +12,6 @@ const adminSupabase = createClient(
   import.meta.env.VITE_SUPABASE_ANON_KEY,
   { auth: { persistSession: false } }
 );
-
-const DISCOGS_TOKEN = import.meta.env.VITE_DISCOGS_TOKEN;
 
 // ── 타입 ────────────────────────────────────────
 interface TrackItem {
@@ -82,7 +80,7 @@ const formatCurrency = (v: number) =>
   new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW', maximumFractionDigits: 0 }).format(Math.round(v));
 
 // ── Discogs EAN → 트랙리스트 + 메타데이터 ────────
-async function fetchDiscogsDataByEan(ean: string): Promise<{
+interface DiscogsEanData {
   tracks: TrackItem[];
   title?: string;
   artist?: string;
@@ -92,64 +90,18 @@ async function fetchDiscogsDataByEan(ean: string): Promise<{
   discogsId?: string;
   genres?: string[];
   styles?: string[];
-} | null> {
-  if (!DISCOGS_TOKEN) throw new Error('VITE_DISCOGS_TOKEN이 설정되지 않았습니다.');
-  const cleanEan = ean.replace(/[^0-9]/g, '');
-  if (!cleanEan) throw new Error('유효한 EAN이 아닙니다.');
+}
 
-  // 1) 바코드로 검색
-  const searchRes = await fetch(
-    `https://api.discogs.com/database/search?barcode=${cleanEan}&type=release&per_page=5`,
-    { headers: { 'Authorization': `Discogs token=${DISCOGS_TOKEN}`, 'User-Agent': 'ItsmyturnAdmin/1.0' } }
-  );
-  if (!searchRes.ok) throw new Error(`Discogs 검색 실패: ${searchRes.status}`);
-  const searchData = await searchRes.json();
-
-  if (!searchData.results?.length) {
-    throw new Error(`EAN ${cleanEan}에 해당하는 Discogs 릴리즈를 찾을 수 없습니다.`);
+// Discogs 호출은 토큰이 있는 서버(/api/admin/db)에서 수행. 429 면 30초 대기 후 한 번 재시도.
+async function fetchDiscogsDataByEan(ean: string): Promise<DiscogsEanData> {
+  try {
+    return (await fetchAdminApi('fetchDiscogsByEan', { ean })).data;
+  } catch (err) {
+    if (!(err instanceof AdminApiError) || err.status !== 429) throw err;
+    toast.info('Discogs 호출 한도 초과 — 30초 후 다시 시도합니다.');
+    await new Promise((r) => setTimeout(r, 30_000));
+    return (await fetchAdminApi('fetchDiscogsByEan', { ean })).data;
   }
-
-  // Vinyl 우선, 없으면 첫 번째 결과 사용
-  const result = searchData.results.find((r: any) => r.format?.some((f: string) => f.toLowerCase().includes('vinyl')))
-    || searchData.results[0];
-
-  // 2) 릴리즈 상세 가져오기
-  const releaseRes = await fetch(
-    result.resource_url,
-    { headers: { 'Authorization': `Discogs token=${DISCOGS_TOKEN}`, 'User-Agent': 'ItsmyturnAdmin/1.0' } }
-  );
-  if (!releaseRes.ok) throw new Error(`릴리즈 상세 가져오기 실패: ${releaseRes.status}`);
-  const release = await releaseRes.json();
-
-  // 트랙리스트 변환
-  const tracks: TrackItem[] = (release.tracklist || [])
-    .filter((t: any) => t.type_ !== 'heading')
-    .map((t: any) => ({
-      position: t.position || '',
-      title: t.title || '',
-      duration: t.duration || '',
-    }));
-
-  // 아티스트 추출
-  const artist = release.artists?.map((a: any) => a.name.replace(/\s*\(\d+\)\s*$/, '')).join(', ') || result.title?.split(' - ')[0] || '';
-
-  // 레이블 추출
-  const label = release.labels?.[0]?.name || '';
-
-  // 커버 이미지
-  const cover = release.images?.find((img: any) => img.type === 'primary')?.uri || release.images?.[0]?.uri || result.cover_image || '';
-
-  return {
-    tracks,
-    title: release.title || result.title?.split(' - ').slice(1).join(' - ') || '',
-    artist,
-    label,
-    releaseDate: release.released || release.year?.toString() || '',
-    cover,
-    discogsId: String(release.id),
-    genres: release.genres || [],
-    styles: release.styles || [],
-  };
 }
 
 // ── 스크롤 탑 훅 ──────────────────────────────────
@@ -254,7 +206,6 @@ export function LpMarketAdmin() {
     setIsFetchingDiscogs(true);
     try {
       const result = await fetchDiscogsDataByEan(ean);
-      if (!result) return;
 
       const applyAll = result.tracks.length > 0;
       setDraft((prev) => ({

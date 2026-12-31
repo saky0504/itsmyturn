@@ -63,6 +63,7 @@ VITE_SUPABASE_ANON_KEY=your-supabase-key
 # Server-only (never prefix with VITE_ — VITE_ values are embedded in the public bundle)
 ADMIN_PASSWORD=your-admin-password
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+DISCOGS_TOKEN=your-discogs-token
 
 # 4. Run development server
 npm run dev
@@ -231,6 +232,7 @@ git push origin main
 # - VITE_SUPABASE_ANON_KEY
 # - ADMIN_PASSWORD (server-only, no VITE_ prefix)
 # - SUPABASE_SERVICE_ROLE_KEY (server-only, no VITE_ prefix)
+# - DISCOGS_TOKEN (server-only, no VITE_ prefix)
 ```
 
 ### Android App

@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import { getAdminPassword, getAdminTokenError } from '../../api-lib/admin-auth.js';
+import { DISCOGS_RETRY_AFTER_SEC, DiscogsError, fetchDiscogsByEan } from '../../api-lib/discogs-ean.js';
 
 // Vercel Serverless Function Limit: 10s (Hobby)
 // This endpoint performs Admin database operations bypassing RLS using the service role key.
@@ -200,6 +201,11 @@ export default async function handler(
         break;
       }
 
+      // --- Discogs (읽기 전용 조회, 토큰은 서버에만 보관) ---
+      case 'fetchDiscogsByEan':
+        result = { data: await fetchDiscogsByEan(payload.ean), error: null };
+        break;
+
       default:
         return response.status(400).json({ error: `Unknown action: ${action}` });
     }
@@ -212,6 +218,10 @@ export default async function handler(
     return response.status(200).json({ success: true, data: result.data });
 
   } catch (error: unknown) {
+    if (error instanceof DiscogsError) {
+      if (error.status === 429) response.setHeader('Retry-After', String(DISCOGS_RETRY_AFTER_SEC));
+      return response.status(error.status).json({ success: false, error: error.message });
+    }
     const err = error instanceof Error ? error : new Error(String(error));
     console.error('Admin API Error:', err);
     return response.status(500).json({ 
