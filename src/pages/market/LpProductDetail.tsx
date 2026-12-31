@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useRef } from 'react';
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link, useParams } from 'react-router-dom';
 import { useIsMobile } from '../../../components/ui/use-mobile';
 import { Helmet } from 'react-helmet-async';
@@ -17,9 +17,21 @@ import {
   buildAffiliateUrl,
   calculateOfferFinalPrice,
   formatCurrency,
+  type LpOffer,
 } from '../../data/lpMarket';
 import { useSupabaseAlbum } from '../../hooks/useSupabaseAlbum';
 import { useOnDemandPriceSearch } from '../../hooks/useOnDemandPriceSearch';
+import { useOverseasOffers } from '../../hooks/useOverseasOffers';
+import { OverseasOffers } from '../../components/market/OverseasOffers';
+import { StaleOffers } from '../../components/market/StaleOffers';
+import {
+  LIVE_VENDORS,
+  describeShipping,
+  partitionOffers,
+  pickBestOffer,
+  vendorLabel,
+  vendorsToRefresh,
+} from '../../lib/offerRules';
 
 function SpinningLP({ size = 68 }: { size?: number }) {
   return (
@@ -41,14 +53,15 @@ export function LpProductDetail() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const hasAutoSearched = useRef(false); // 자동 검색 중복 방지
 
-  const handleManualRefresh = async () => {
-    if (!product || isRefreshing || isSearchingPrice) return;
+  const [overseasRefreshKey, setOverseasRefreshKey] = useState(0);
+  const overseasResult = useOverseasOffers(product?.artist, product?.title, overseasRefreshKey);
+
+  const refreshPrices = useCallback(async (vendors: readonly string[]) => {
+    if (!product) return;
     setIsRefreshing(true);
-    // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
-    const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang', 'discogs', 'dope'];
     for (const vendor of vendors) {
       try {
-        await searchPrices({
+        const result = await searchPrices({
           productId: product.id,
           artist: product.artist,
           title: product.title,
@@ -57,92 +70,46 @@ export function LpProductDetail() {
           forceRefresh: true,
           vendor,
         });
-        await refetch();
+        // 서버가 DB 에 반영했으므로 다시 읽는다
+        if (result) await refetch();
       } catch (err) {
-        console.error(`[${vendor}] 가격 재검색 실패:`, err);
+        console.error(`[${vendor}] 가격 검색 실패:`, err);
       }
+      // API Ban 방지 및 서버 과부하 방지를 위한 1.5초 대기
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
     setIsRefreshing(false);
+  }, [product, searchPrices, refetch]);
+
+  const handleManualRefresh = () => {
+    if (isRefreshing || isSearchingPrice) return;
+    setOverseasRefreshKey(key => key + 1);
+    refreshPrices(LIVE_VENDORS);
   };
 
-  const sortedOffers = useMemo(() => {
-    if (!product) return [];
+  const { sortedOffers, overseasOffers, staleOffers } = useMemo(() => {
+    // 같은 판매처·같은 가격은 한 번만 보여준다. 가장 최근에 확인한 것을 남긴다.
+    const uniqueMap = new Map<string, LpOffer>();
+    [...(product?.offers ?? [])]
+      .sort((a, b) => b.lastChecked.localeCompare(a.lastChecked))
+      .forEach(offer => {
+        const key = `${offer.vendorName}-${offer.basePrice}`;
+        if (!uniqueMap.has(key)) uniqueMap.set(key, offer);
+      });
 
-    // Deduplication logic: Keep first occurrence of unique (Vendor + Price + URL)
-    const uniqueMap = new Map();
-    product.offers.forEach(offer => {
-      // Create a unique key. If URL is same, it's definitely duplicate.
-      // If Vendor + Price is same, user considers it duplicate too based on request.
-      // Let's use Vendor + Price + Channel as key, or just URL if available.
-      // To be safe and dedupe redundant rows:
-      // Deduplicate strictly by Vendor + Price. 
-      // If a vendor has multiple links for the same price, we only show the first one.
-      const key = `${offer.vendorName}-${offer.basePrice}`;
-      if (!uniqueMap.has(key)) {
-        uniqueMap.set(key, offer);
-      }
-    });
-
-    return Array.from(uniqueMap.values()).sort(
-      (a, b) => calculateOfferFinalPrice(a) - calculateOfferFinalPrice(b)
-    );
+    const { domestic, overseas, stale } = partitionOffers([...uniqueMap.values()]);
+    const byFinalPrice = (a: LpOffer, b: LpOffer) => calculateOfferFinalPrice(a) - calculateOfferFinalPrice(b);
+    return { sortedOffers: domestic.sort(byFinalPrice), overseasOffers: overseas, staleOffers: stale };
   }, [product]);
 
-  // 제품이 로드되면 자동으로 스태거드(교차 지연) 가격 검색
+  // 제품이 로드되면 오래된 채널만 차례로 다시 검색
   useEffect(() => {
     if (!product || isLoading || hasAutoSearched.current) return;
-
-    // offers가 없거나, 24시간 이상 오래된 경우 자동 검색
-    const shouldAutoSearch = (() => {
-      if (!product.offers || product.offers.length === 0) {
-        return true;
-      }
-      const lastChecked = product.offers
-        .map(o => o.lastChecked ? new Date(o.lastChecked).getTime() : 0)
-        .sort((a, b) => b - a)[0];
-      if (!lastChecked) {
-        return true;
-      }
-      const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
-      return lastChecked < oneDayAgo;
-    })();
-
-    if (shouldAutoSearch) {
-      hasAutoSearched.current = true;
-      setIsRefreshing(true);
-
-      // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
-      const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'bunjang', 'discogs', 'dope'];
-
-      const fetchSequentially = async () => {
-        for (const vendor of vendors) {
-          try {
-            const result = await searchPrices({
-              productId: product.id,
-              artist: product.artist,
-              title: product.title,
-              ean: product.barcode ?? undefined,
-              discogsId: product.discogsId ?? undefined,
-              forceRefresh: true, // Auto-fetch when stale should force refresh the cache
-              vendor: vendor
-            });
-            if (result) {
-              // 성공 시 DB에 바로 반영되므로 화면을 즉시 업데이트
-              await refetch();
-            }
-          } catch (err) {
-            console.error(`[${vendor}] 가격 검색 실패:`, err);
-          }
-          // API Ban 방지 및 서버 과부하 방지를 위한 1.5초 대기
-          await new Promise(resolve => setTimeout(resolve, 1500));
-        }
-        setIsRefreshing(false);
-      };
-
-      fetchSequentially();
-    }
-  }, [product, isLoading, searchPrices, refetch]);
+    const vendors = vendorsToRefresh(product.offers);
+    if (vendors.length === 0) return;
+    hasAutoSearched.current = true;
+    refreshPrices(vendors);
+  }, [product, isLoading, refreshPrices]);
 
   if (isLoading && !product) {
     return (
@@ -171,13 +138,15 @@ export function LpProductDetail() {
     );
   }
 
-  const bestPrice = sortedOffers[0] ? calculateOfferFinalPrice(sortedOffers[0]) : null;
+  // 해외 가격과 오래된 가격은 대표 최저가·메타 태그·JSON-LD 에 넣지 않는다
+  const bestOffer = pickBestOffer(sortedOffers);
+  const bestPrice = bestOffer ? calculateOfferFinalPrice(bestOffer) : null;
   const metaTitle = product.artist
     ? `${product.title} - ${product.artist} | it's my turn`
     : `${product.title} | it's my turn`;
   const metaDescription = bestPrice
     ? `${product.title}${product.artist ? ` by ${product.artist}` : ''} LP 최저가 ${formatCurrency(bestPrice)}. 국내 주요 쇼핑몰 가격 비교.`
-    : `${product.title}${product.artist ? ` by ${product.artist}` : ''} LP 가격 비교. 네이버, 알라딘, Yes24, 교보문고.`;
+    : `${product.title}${product.artist ? ` by ${product.artist}` : ''} LP 가격 비교. 예스24, 교보문고, 김밥레코즈, 도프레코드.`;
   const ogDescription = bestPrice
     ? `it's my turn 최저가 ${formatCurrency(bestPrice)}`
     : `it's my turn · LP 가격 비교`;
@@ -211,7 +180,7 @@ export function LpProductDetail() {
               priceCurrency: 'KRW',
               lowPrice: bestPrice,
               offerCount: sortedOffers.length,
-              availability: 'https://schema.org/InStock',
+              availability: `https://schema.org/${bestOffer?.inStock ? 'InStock' : 'OutOfStock'}`,
             },
           })}</script>
         )}
@@ -337,7 +306,7 @@ export function LpProductDetail() {
         <section className="space-y-6">
           <div className="flex items-center justify-between border-b border-border pb-6">
             <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-              가격 비교
+              국내 판매처
               <span className="text-sm font-normal text-muted-foreground ml-1">({sortedOffers.length}개 판매처)</span>
             </h2>
             <button
@@ -370,12 +339,7 @@ export function LpProductDetail() {
                     {sortedOffers.map((offer) => {
                       const finalPrice = calculateOfferFinalPrice(offer);
                       const affiliateUrl = buildAffiliateUrl(offer);
-
-                      // 네이버 쇼핑인 경우 처리
-                      const isNaver = offer.channelId === 'naver' || offer.channelId === 'naver-api' || offer.vendorName.includes('네이버');
-                      const isBunjang = offer.channelId === 'bunjang';
-                      const displayVendor = isNaver && offer.vendorName === '네이버 쇼핑' ? '상세조건 확인' : offer.vendorName;
-                      const displaySubName = isNaver ? 'Naver Smartstore' : isBunjang ? '번개장터' : null;
+                      const shipping = describeShipping(offer.shippingFee, offer.shippingPolicy, offer.basePrice);
 
                       return (
                         <tr
@@ -387,11 +351,8 @@ export function LpProductDetail() {
                             <div className="flex items-center justify-between">
                               <div className="flex flex-col">
                                 <span className="text-base font-semibold text-foreground group-hover:text-primary transition-colors">
-                                  {displayVendor}
+                                  {vendorLabel(offer.vendorName)}
                                 </span>
-                                {displaySubName && (
-                                  <span className="text-xs text-muted-foreground mt-0.5">{displaySubName}</span>
-                                )}
                               </div>
                               {!offer.inStock && (
                                 <span className="ml-3 inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-secondary text-muted-foreground">
@@ -424,13 +385,9 @@ export function LpProductDetail() {
                               <span className="text-sm text-foreground font-medium">
                                 {formatCurrency(offer.shippingFee)}
                               </span>
-                            ) : offer.shippingPolicy === '상세정보 확인' ? (
-                              <span className="text-sm text-muted-foreground">
-                                상세정보 확인
-                              </span>
                             ) : (
-                              <span className="text-sm text-foreground font-medium">
-                                무료배송
+                              <span className={`text-sm ${shipping.isFree ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
+                                {shipping.label}
                               </span>
                             )}
                           </td>
@@ -450,12 +407,7 @@ export function LpProductDetail() {
                 {sortedOffers.map((offer) => {
                   const finalPrice = calculateOfferFinalPrice(offer);
                   const affiliateUrl = buildAffiliateUrl(offer);
-
-                  // 네이버 쇼핑인 경우 처리
-                  const isNaver = offer.channelId === 'naver' || offer.channelId === 'naver-api' || offer.vendorName.includes('네이버');
-                  const isBunjang = offer.channelId === 'bunjang';
-                  const displayVendor = isNaver && offer.vendorName === '네이버 쇼핑' ? '상세조건 확인' : offer.vendorName;
-                  const displaySubName = isNaver ? 'Naver Smartstore' : isBunjang ? '번개장터' : null;
+                  const shipping = describeShipping(offer.shippingFee, offer.shippingPolicy, offer.basePrice);
 
                   return (
                     <div
@@ -466,7 +418,7 @@ export function LpProductDetail() {
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-base font-bold text-foreground leading-none">{displayVendor}</span>
+                            <span className="text-base font-bold text-foreground leading-none">{vendorLabel(offer.vendorName)}</span>
                             {!offer.inStock && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-secondary text-muted-foreground leading-none">품절</span>
                             )}
@@ -477,10 +429,6 @@ export function LpProductDetail() {
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-700 leading-none">절판</span>
                             )}
                           </div>
-                          {displaySubName && (
-                            <div className="text-xs text-muted-foreground mt-1.5">{displaySubName}</div>
-                          )}
-
                         </div>
                         {offer.badge && offer.inStock && !['used', 'out-of-print'].includes(offer.badge) && (
                           <span className={`shrink-0 inline-flex items-center px-2 py-1 rounded text-[10px] font-bold ${offer.badge === 'lowest' ? 'bg-red-50 text-red-600' : 'bg-muted text-muted-foreground'}`}>
@@ -500,10 +448,10 @@ export function LpProductDetail() {
                               <span>기준가 {formatCurrency(offer.basePrice)}</span>
                               <span>배송비 {formatCurrency(offer.shippingFee)}</span>
                             </>
-                          ) : offer.shippingPolicy === '상세정보 확인' ? (
-                            <span className="text-[10px] text-muted-foreground">배송비 상세정보 확인</span>
+                          ) : shipping.isFree ? (
+                            <span className="px-1.5 py-0.5 rounded bg-muted/60 text-foreground/70 font-medium">{shipping.label}</span>
                           ) : (
-                            <span className="px-1.5 py-0.5 rounded bg-muted/60 text-foreground/70 font-medium">무료배송</span>
+                            <span>{shipping.label}</span>
                           )}
                         </div>
                       </div>
@@ -520,13 +468,24 @@ export function LpProductDetail() {
                   <p className="text-sm text-muted-foreground font-medium">가격 검색 중...</p>
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">현재 등록된 판매 가격 정보가 없습니다.</p>
+                <p className="text-sm text-muted-foreground">현재 확인된 국내 판매 가격이 없습니다.</p>
               )}
             </div>
           )}
+
+          {sortedOffers.some(offer => vendorLabel(offer.vendorName) === '예스24') && (
+            <p className="text-xs text-muted-foreground">상품·가격 정보 제공: 예스24</p>
+          )}
+
+          <StaleOffers offers={staleOffers} />
         </section>
 
-
+        <OverseasOffers
+          offers={overseasResult.offers}
+          discogsOffers={overseasOffers}
+          isLoading={overseasResult.isLoading}
+          checkedAt={overseasResult.checkedAt}
+        />
 
         {/* 댓글 섹션 */}
         <LpComments

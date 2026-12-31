@@ -2,6 +2,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import type { LpProduct } from '../data/lpMarket';
 import { supabase } from '../lib/supabase'; // Singleton import
+import { decodeBadge, decodeShippingPolicy } from '../lib/offerRules';
 
 export interface UseSupabaseAlbumResult {
     product: LpProduct | null;
@@ -46,7 +47,7 @@ export const useSupabaseAlbum = (id: string | undefined): UseSupabaseAlbumResult
                     is_stock_available,
                     shipping_policy,
                     badge,
-                    updated_at
+                    last_checked
                 ),
                 editions:lp_editions(
                     id,
@@ -91,7 +92,7 @@ interface DbOffer {
     shipping_policy: string;
     url: string;
     is_stock_available: boolean;
-    updated_at: string;
+    last_checked: string | null;
     badge?: string;
 }
 
@@ -166,13 +167,12 @@ function mapDbProductToAppProduct(dbItem: DbProduct): LpProduct {
             channelId: o.channel_id,
             basePrice: o.base_price,
             shippingFee: o.shipping_fee || 0,
-            shippingPolicy: o.shipping_policy,
+            shippingPolicy: decodeShippingPolicy(o.shipping_policy),
             url: o.url,
             inStock: o.is_stock_available,
-            lastChecked: o.updated_at || new Date().toISOString(),
+            lastChecked: o.last_checked || '',
             currency: 'KRW',
-            notes: o.shipping_policy, // Fallback/Use shipping policy as notes if needed
-            badge: o.badge as "fresh" | "lowest" | "exclusive" | undefined
+            badge: decodeBadge(o),
         })),
 
         editions: (dbItem.editions || []).map((e: DbEdition) => ({

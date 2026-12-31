@@ -2,6 +2,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import type { LpProduct } from '../data/lpMarket';
 import { supabase } from '../lib/supabase'; // Singleton import
+import { decodeShippingPolicy } from '../lib/offerRules';
 
 const LOAD_STEP = 20;
 
@@ -62,7 +63,8 @@ export const useSupabaseProducts = (
                                 shipping_fee,
                                 url,
                                 is_stock_available,
-                                shipping_policy
+                                shipping_policy,
+                                last_checked
                             )
                         `)
                         .order('created_at', { ascending: false })
@@ -138,7 +140,7 @@ interface DbOffer {
     shipping_policy: string;
     url: string;
     is_stock_available: boolean;
-    updated_at?: string;
+    last_checked: string | null;
 }
 
 interface DbProduct {
@@ -184,10 +186,10 @@ function mapDbProductToAppProduct(dbItem: DbProduct): LpProduct {
             channelId: o.channel_id,
             basePrice: o.base_price,
             shippingFee: o.shipping_fee || 0,
-            shippingPolicy: o.shipping_policy,
+            shippingPolicy: decodeShippingPolicy(o.shipping_policy),
             url: o.url,
             inStock: o.is_stock_available,
-            lastChecked: new Date().toISOString(),
+            lastChecked: o.last_checked || '',
             currency: 'KRW',
         })),
 

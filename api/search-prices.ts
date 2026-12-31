@@ -8,6 +8,18 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import * as cheerio from 'cheerio';
+import { getKrwRate } from '../api-lib/fx.js';
+import { searchOverseasOffers } from '../api-lib/shopify-catalog.js';
+import { searchYes24Api } from '../api-lib/yes24-api.js';
+import {
+  channelTtlMs,
+  channelsToReplace,
+  decodeBadge,
+  decodeShippingPolicy,
+  describeShipping,
+  encodeShippingPolicy,
+  isWithinTtl,
+} from '../src/lib/offerRules.js';
 
 
 // CORS 헤더는 jsonResponse 함수에서 처리
@@ -34,6 +46,18 @@ export default async function handler(
       .setHeader('Access-Control-Allow-Headers', 'Content-Type')
       .json(data);
   };
+
+  // 해외 가격(Shopify)은 약관상 저장할 수 없다. Supabase 클라이언트를 만들기 전에 끝내서 저장 경로에 닿지 않게 한다.
+  if (request.body?.mode === 'overseas') {
+    const { artist, title } = request.body;
+    const isValid = (value: unknown): value is string =>
+      typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
+    if (!isValid(artist) || !isValid(title)) {
+      return jsonResponse(400, { error: 'artist 와 title 이 필요합니다.' });
+    }
+    response.setHeader('Cache-Control', 'no-store');
+    return jsonResponse(200, { offers: await searchOverseasOffers({ artist, title }) });
+  }
 
   try {
     // Vercel Serverless Function 환경 변수 가져오기
@@ -125,17 +149,19 @@ export default async function handler(
       }
     }
 
-    // 2. 캐시 확인 (24시간 이내 데이터) - productId가 있고 DB가 사용 가능할 때만
+    // 2. 캐시 확인 (24시간, Discogs 는 6시간 이내 데이터) - productId가 있고 DB가 사용 가능할 때만
     if (!forceRefresh && productId && dbAvailable) {
       try {
-        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const checkedAfter = new Date(Date.now() - channelTtlMs(vendor || '')).toISOString();
 
-        const { data: cachedOffers, error: offersError } = await supabase
+        let cacheQuery = supabase
           .from('lp_offers')
           .select('*')
           .eq('product_id', productId)
-          .gte('last_checked', oneDayAgo)
-          .order('base_price', { ascending: true });
+          .gte('last_checked', checkedAfter);
+        if (vendor) cacheQuery = cacheQuery.eq('channel_id', vendor);
+        const { data, error: offersError } = await cacheQuery.order('base_price', { ascending: true });
+        const cachedOffers = data?.filter((o: any) => isWithinTtl(o.channel_id, o.last_checked));
 
         if (offersError) {
           console.warn('[가격 검색 API] ⚠️ 캐시 조회 오류 (무시하고 계속):', offersError.message);
@@ -145,9 +171,11 @@ export default async function handler(
             channelId: o.channel_id,
             basePrice: o.base_price,
             shippingFee: o.shipping_fee || 0,
-            shippingPolicy: o.shipping_policy || '',
+            shippingPolicy: decodeShippingPolicy(o.shipping_policy),
+            shippingKnown: describeShipping(o.shipping_fee || 0, o.shipping_policy, o.base_price).known,
             url: o.url,
             inStock: o.is_stock_available,
+            badge: decodeBadge(o),
             affiliateCode: o.affiliate_code,
             affiliateParamKey: o.affiliate_param_key,
           }));
@@ -181,7 +209,10 @@ export default async function handler(
     let offers: any[] = [];
     let searchTime = 0;
     try {
-      offers = await collectPricesForProduct(identifier);
+      offers = (await collectPricesForProduct(identifier)).map(offer => ({
+        ...offer,
+        shippingKnown: describeShipping(offer.shippingFee, offer.shippingPolicy, offer.basePrice).known,
+      }));
       searchTime = parseFloat(((Date.now() - searchStartTime) / 1000).toFixed(2));
       console.log(`[가격 검색 API] 검색 완료: ${offers.length}개 (${searchTime}초)`);
       if (offers.length === 0) {
@@ -208,58 +239,38 @@ export default async function handler(
     // 지워버리면 재수집 경로가 없는 채널(naver 등)은 데이터가 영구 유실된다.
     if (productId && dbAvailable && offers.length > 0) {
       try {
-        // 기존 offers 업데이트를 위해 삭제 (vendor가 지정된 경우 해당 채널만 삭제)
-        let deleteQuery: any = supabase.from('lp_offers').delete().eq('product_id', productId);
-
-        const targetChannel = identifier.vendor || offers[0].channelId || offers[0].vendorName;
-
-        if (targetChannel) {
-          const channelMap: Record<string, string> = {
-            'naver': 'naver',
-            'aladin': 'aladin',
-            'yes24': 'yes24',
-            'kyobo': 'kyobo',
-            'gimbab': 'gimbab',
-            'discogs': 'discogs',
-            'dope': 'dope'
-          };
-          const mappedChannel = channelMap[targetChannel] || targetChannel;
-          deleteQuery = deleteQuery.eq('channel_id', mappedChannel);
-        } else {
-          deleteQuery = null;
-        }
-
-        if (deleteQuery) {
-          const { error: deleteError } = await deleteQuery;
-          if (deleteError) {
-            console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', deleteError);
-          }
-        }
-
-        // 새 offers 삽입
-        if (offers.length > 0) {
-          const offersToInsert = offers.map(offer => ({
+        // 삽입 → 이전 행 삭제 순서. 반대로 하면 삽입이 실패했을 때 기존 가격까지 사라진다.
+        const checkedAt = new Date().toISOString();
+        const { error: insertError } = await supabase
+          .from('lp_offers')
+          .insert(offers.map(offer => ({
             product_id: productId,
             vendor_name: offer.vendorName,
-            channel_id: offer.channelId || targetChannel,
+            channel_id: offer.channelId,
             price: offer.basePrice,
             base_price: offer.basePrice,
             currency: 'KRW',
             shipping_fee: offer.shippingFee || 0,
-            shipping_policy: offer.shippingPolicy || '',
+            shipping_policy: encodeShippingPolicy(offer.shippingPolicy || '', offer.badge),
             url: offer.url,
             affiliate_url: null,
             is_stock_available: offer.inStock ?? true,
-            last_checked: new Date().toISOString(),
+            last_checked: checkedAt,
+            // CHECK 제약이 'used' 를 거부한다. 중고·절판 표시는 shipping_policy 에 붙인다.
             badge: null,
-          }));
+          })));
 
-          const { error: insertError } = await supabase
+        if (insertError) {
+          console.error('[가격 검색 API] ⚠️ 새 오퍼 삽입 오류 (기존 오퍼 유지):', insertError);
+        } else {
+          const { error: deleteError } = await supabase
             .from('lp_offers')
-            .insert(offersToInsert);
-
-          if (insertError) {
-            console.error('[가격 검색 API] ⚠️ 새 오퍼 삽입 오류:', insertError);
+            .delete()
+            .eq('product_id', productId)
+            .in('channel_id', channelsToReplace(offers))
+            .lt('last_checked', checkedAt);
+          if (deleteError) {
+            console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', deleteError);
           }
         }
 
@@ -311,6 +322,8 @@ export interface VendorOffer {
   basePrice: number;
   shippingFee: number;
   shippingPolicy: string;
+  /** false 면 shippingFee 0 은 "무료"가 아니라 "모름" */
+  shippingKnown?: boolean;
   url: string;
   inStock: boolean;
   badge?: 'fresh' | 'lowest' | 'exclusive' | 'used' | 'out-of-print';
@@ -390,7 +403,7 @@ function tokenMatchesWithTranslit(searchToken: string, targetToken: string): boo
   return false;
 }
 
-function isValidLpMatch(foundTitle: string, identifier: ProductIdentifier, skipLpKeyword = false): boolean {
+export function isValidLpMatch(foundTitle: string, identifier: ProductIdentifier, skipLpKeyword = false): boolean {
   if (!foundTitle) return false;
 
   const lowerTitle = foundTitle.toLowerCase();
@@ -626,7 +639,12 @@ async function fetchNaverPrice(identifier: ProductIdentifier): Promise<VendorOff
   return offers;
 }
 
+// 알라딘 OpenAPI 는 2026-10-30 완전 종료됐다 (https://blog.aladin.co.kr/openapi/17486624).
+const ALADIN_API_DISCONTINUED = true;
+
 async function fetchAladinPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+  if (ALADIN_API_DISCONTINUED) return [];
+
   const aladinTtbKey = process.env.ALADIN_TTB_KEY;
   if (!aladinTtbKey) return [];
 
@@ -703,6 +721,29 @@ async function fetchAladinPrice(identifier: ProductIdentifier): Promise<VendorOf
   }
 
   return [...newOffers, ...usedOffers];
+}
+
+/** 공식 API 를 쓸 수 없으면(키 없음·오류·형태 다름) null */
+async function fetchYes24Official(identifier: ProductIdentifier, queries: string[]): Promise<VendorOffer[] | null> {
+  for (const query of queries) {
+    const items = await searchYes24Api(
+      query,
+      (title, isLpKnown) => isValidLpMatch(title, identifier, isLpKnown),
+    );
+    if (!items) return null;
+    const offers = items.filter(item => isValidPrice(item.price)).map((item): VendorOffer => ({
+      vendorName: 'YES24',
+      channelId: 'yes24',
+      basePrice: item.price,
+      shippingFee: 0,
+      shippingPolicy: '5만원 무료',
+      url: item.url,
+      inStock: item.inStock,
+      badge: item.isOutOfPrint ? 'out-of-print' : parseStatusFlags(item.title).badge,
+    }));
+    if (offers.length > 0) return offers;
+  }
+  return [];
 }
 
 async function fetchYes24Price(identifier: ProductIdentifier): Promise<VendorOffer[]> {
@@ -811,13 +852,17 @@ async function fetchYes24Price(identifier: ProductIdentifier): Promise<VendorOff
   };
 
   const cleanEan = identifier.ean ? identifier.ean.replace(/[^0-9]/g, '') : '';
+  const keywordQuery = `${identifier.artist} ${identifier.title} LP`;
+
+  const officialOffers = await fetchYes24Official(identifier, [cleanEan, keywordQuery].filter(Boolean));
+  if (officialOffers) return officialOffers;
+
   let offers: VendorOffer[] = [];
   if (cleanEan) {
     offers = await searchYes24(cleanEan);
   }
 
   if (offers.length === 0) {
-    const keywordQuery = `${identifier.artist} ${identifier.title} LP`;
     offers = await searchYes24(keywordQuery);
   }
 
@@ -930,7 +975,12 @@ async function fetchGimbabPrice(identifier: ProductIdentifier): Promise<VendorOf
   return await searchGimbab(keywordQuery);
 }
 
+// 번개장터는 api.bunjang.co.kr/robots.txt 가 전체 차단(Disallow: /)이고 기존 검색 주소도 404 다.
+const BUNJANG_API_BLOCKED = true;
+
 async function fetchBunjangPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+  if (BUNJANG_API_BLOCKED) return [];
+
   try {
     const query = `${identifier.artist} ${identifier.title} LP`;
     const url = `https://api.bunjang.co.kr/api/1/find_v2.json?q=${encodeURIComponent(query)}&order=score&page=0&n=30&stat_device=w&stat_category_required=1&req_ref=search&version=5`;
@@ -1046,36 +1096,6 @@ async function fetchBunjangPrice(identifier: ProductIdentifier): Promise<VendorO
 
     return offers;
   } catch (e) { return []; }
-}
-
-// 환율 캐시 (통화별 1시간) — Discogs 최저가를 KRW로 환산할 때 사용
-const fxCache = new Map<string, { rate: number; ts: number }>();
-const FX_TTL_MS = 60 * 60 * 1000;
-
-async function getKrwRate(currency: string): Promise<number | null> {
-  if (currency === 'KRW') return 1;
-  const cached = fxCache.get(currency);
-  if (cached && Date.now() - cached.ts < FX_TTL_MS) return cached.rate;
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`https://api.frankfurter.dev/v1/latest?base=${currency}&symbols=KRW`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-    if (!res.ok) {
-      console.error(`[가격 검색 API] ❌ 환율 조회 HTTP ${res.status} (${currency})`);
-      return cached?.rate ?? null;
-    }
-    const data = await res.json();
-    const rate = data?.rates?.KRW;
-    if (typeof rate !== 'number' || rate <= 0) return cached?.rate ?? null;
-    fxCache.set(currency, { rate, ts: Date.now() });
-    return rate;
-  } catch {
-    return cached?.rate ?? null;
-  }
 }
 
 async function fetchDiscogsPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
