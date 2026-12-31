@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import middleware from '../middleware';
+import { fetchProduct as fetchOgProduct } from '../api/og/lp/[id]';
+import sitemap from '../api/sitemap';
+
+const ID = '11111111-2222-4333-8444-555555555555';
+const PRODUCT = { id: ID, title: 'Tapestry', artist: 'Carole King', track_list: [] };
+const INDEX_HTML = '<html><head><title>x</title></head><body><div id="root"></div></body></html>';
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+interface Routes {
+  product?: () => Response;
+  probe?: () => Response;
+  offers?: () => Response;
+}
+
+function mockFetch({ product, probe, offers }: Routes) {
+  const mock = vi.fn(async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith('/index.html')) return new Response(INDEX_HTML);
+    if (url.includes('/lp_products?id=eq.')) return (product ?? (() => json([PRODUCT])))();
+    if (url.includes('/lp_products?')) return (probe ?? (() => json([{ id: 'other' }])))();
+    if (url.includes('/lp_offers?')) return (offers ?? (() => json([])))();
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal('fetch', mock);
+  return mock;
+}
+
+const visit = (path = `/market/lp/${ID}`, userAgent = 'Googlebot/2.1') =>
+  middleware(new Request(`https://itsmyturn.app${path}`, { headers: { 'user-agent': userAgent } }));
+
+const networkError = () => {
+  throw new TypeError('fetch failed');
+};
+
+function expectRetryable(res: Response) {
+  expect(res.status).toBe(503);
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  expect(res.headers.get('retry-after')).toBeTruthy();
+}
+
+beforeEach(() => {
+  for (const name of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'VITE_SUPABASE_ANON_KEY']) vi.stubEnv(name, '');
+  vi.stubEnv('VITE_SUPABASE_URL', 'https://db.test');
+  vi.stubEnv('VITE_SUPABASE_SERVICE_ROLE_KEY', 'key');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('middleware', () => {
+  it('일반 사용자는 DB 조회 없이 통과한다', async () => {
+    const fetchMock = mockFetch({ product: networkError });
+    const res = await visit(undefined, 'Mozilla/5.0 Chrome/131');
+    expect(res.headers.get('x-middleware-next')).toBe('1');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('있는 상품은 메타를 넣어 200', async () => {
+    mockFetch({ offers: () => json([{ base_price: 40000, shipping_fee: 0, is_stock_available: true }]) });
+    const res = await visit();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('s-maxage=300');
+    expect(await res.text()).toContain('40,000원');
+  });
+
+  it('조회 성공 + 행 없음은 410', async () => {
+    mockFetch({ product: () => json([]) });
+    const res = await visit();
+    expect(res.status).toBe(410);
+    expect(res.headers.get('cache-control')).toContain('s-maxage=86400');
+  });
+
+  it('UUID가 아닌 id는 410', async () => {
+    mockFetch({ product: () => json({ code: '22P02' }, 400) });
+    expect((await visit('/market/lp/not-a-uuid')).status).toBe(410);
+  });
+
+  it('깨진 퍼센트 인코딩에도 예외를 던지지 않는다', async () => {
+    mockFetch({ product: () => json({ code: '22P02' }, 400) });
+    expect((await visit('/market/lp/%E0%A4%A')).status).toBe(410);
+  });
+
+  it.each<[string, Routes]>([
+    ['키 오류(401)', { product: () => json({ message: 'Invalid API key' }, 401) }],
+    ['DB 장애(500)', { product: () => json({}, 500) }],
+    ['컬럼 오류(400)', { product: () => json({ code: '42703' }, 400) }],
+    ['네트워크 예외', { product: networkError }],
+    ['JSON이 아닌 응답', { product: () => new Response('<html>') }],
+    ['테이블 전체가 안 보임(RLS)', { product: () => json([]), probe: () => json([]) }],
+    ['확인 조회 실패', { product: () => json([]), probe: () => json({}, 500) }],
+  ])('%s는 410이 아니라 캐시 없는 503', async (_name, routes) => {
+    mockFetch(routes);
+    expectRetryable(await visit());
+  });
+
+  it('환경 변수가 없으면 503', async () => {
+    vi.stubEnv('VITE_SUPABASE_SERVICE_ROLE_KEY', '');
+    mockFetch({});
+    expectRetryable(await visit());
+  });
+
+  it.each([['HTTP 오류', () => json({}, 500)], ['네트워크 예외', networkError]])(
+    'offer 조회만 실패(%s)하면 "판매처 없음"이라 하지 않고 캐시하지 않는다',
+    async (_name, offers) => {
+      mockFetch({ offers });
+      const res = await visit();
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.text()).not.toContain('현재 등록된 판매처가 없습니다');
+    },
+  );
+});
+
+describe('sitemap', () => {
+  const run = () => sitemap(new Request('https://itsmyturn.app/sitemap.xml'));
+
+  it('정상이면 상품을 담아 200', async () => {
+    mockFetch({ probe: () => json([{ id: ID, artist: 'X', updated_at: null }]), offers: () => json([{ product_id: ID }]) });
+    const res = await run();
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(`/market/lp/${ID}`);
+  });
+
+  it.each<[string, Routes]>([
+    ['offer 조회 오류', { offers: () => json({ message: 'x' }, 500) }],
+    ['상품 조회 오류', { offers: () => json([{ product_id: ID }]), probe: () => json({ message: 'x' }, 500) }],
+    ['상품 0행', { offers: () => json([{ product_id: ID }]), probe: () => json([]) }],
+    ['offer 0행', { offers: () => json([]) }],
+  ])('%s면 빈 사이트맵 대신 503', async (_name, routes) => {
+    mockFetch(routes);
+    expectRetryable(await run());
+  });
+
+  it('환경 변수가 없으면 503', async () => {
+    vi.stubEnv('VITE_SUPABASE_SERVICE_ROLE_KEY', '');
+    expectRetryable(await run());
+  });
+});
+
+describe('OG 이미지 상품 조회', () => {
+  it('없는 상품과 조회 실패를 구분한다', async () => {
+    mockFetch({ product: () => json([]) });
+    expect(await fetchOgProduct(ID)).toEqual({ product: null, failed: false });
+    mockFetch({ product: () => json({}, 500) });
+    expect(await fetchOgProduct(ID)).toEqual({ product: null, failed: true });
+    mockFetch({ product: networkError });
+    expect(await fetchOgProduct(ID)).toEqual({ product: null, failed: true });
+  });
+});

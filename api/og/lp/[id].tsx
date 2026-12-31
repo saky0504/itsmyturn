@@ -19,7 +19,13 @@ interface ProductData {
   offerCount: number;
 }
 
-async function fetchProduct(id: string): Promise<ProductData | null> {
+/** product가 null이면 기본 이미지를 쓴다. failed면 장애 중이므로 결과를 캐시하면 안 된다. */
+interface ProductLookup {
+  product: ProductData | null;
+  failed: boolean;
+}
+
+export async function fetchProduct(id: string): Promise<ProductLookup> {
   const supabaseUrl = (
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
@@ -32,7 +38,7 @@ async function fetchProduct(id: string): Promise<ProductData | null> {
     ''
   ).trim();
 
-  if (!supabaseUrl || !supabaseKey) return null;
+  if (!supabaseUrl || !supabaseKey) return { product: null, failed: true };
 
   try {
     const productRes = await fetch(
@@ -45,14 +51,15 @@ async function fetchProduct(id: string): Promise<ProductData | null> {
         },
       }
     );
-    if (!productRes.ok) return null;
+    // 400은 UUID가 아닌 id — 장애가 아니라 없는 상품이다
+    if (!productRes.ok) return { product: null, failed: productRes.status !== 400 };
     const products = (await productRes.json()) as Array<{
       title: string;
       artist: string | null;
       cover: string | null;
     }>;
     const product = products[0];
-    if (!product) return null;
+    if (!product) return { product: null, failed: false };
 
     let lowestPrice: number | null = null;
     let offerCount = 0;
@@ -82,14 +89,17 @@ async function fetchProduct(id: string): Promise<ProductData | null> {
     }
 
     return {
-      title: product.title,
-      artist: product.artist,
-      cover: product.cover,
-      lowestPrice,
-      offerCount,
+      product: {
+        title: product.title,
+        artist: product.artist,
+        cover: product.cover,
+        lowestPrice,
+        offerCount,
+      },
+      failed: !offersRes.ok,
     };
   } catch {
-    return null;
+    return { product: null, failed: true };
   }
 }
 
@@ -97,7 +107,7 @@ export default async function handler(req: Request) {
   const url = new URL(req.url);
   const id = url.pathname.split('/').pop() || '';
 
-  const product = await fetchProduct(decodeURIComponent(id));
+  const { product, failed } = await fetchProduct(decodeURIComponent(id));
 
   const title = product?.title || "It's My Turn";
   const artist = product?.artist || 'LP 가격 비교';
@@ -250,7 +260,10 @@ export default async function handler(req: Request) {
       width: 1200,
       height: 630,
       headers: {
-        'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400',
+        // 소문자 키여야 ImageResponse 기본값(1년 immutable)을 덮어쓴다
+        'cache-control': failed
+          ? 'no-store'
+          : 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400',
       },
     }
   );
