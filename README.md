@@ -19,13 +19,12 @@ Live: [itsmyturn.app](https://itsmyturn.app)
 - Sign in with Google; Sign in with Apple in the iOS app (Supabase Auth)
 - LP ratings (1-10), comments (signed-in or nickname), comment votes, reputation and achievements
 - Profile page (`/profile`): display name, avatar, account deletion
-- Comment reporting (the reported comment is hidden on that device)
+- Comment reporting and author blocking (hidden on that device), and a small prohibited-word filter
 
 **Admin (`/admin.html`)**
-- Comments, LP ratings, members (reputation, protected flag, deletion) and LP market management
-- Comment reports have no admin screen; read the `comment_reports` table in Supabase
+- Comments, comment reports, LP ratings, members (reputation, protected flag, deletion) and LP market management
 
-Push notifications are not enabled: no APNs/Firebase setup, and the app does not request the permission.
+Push notifications are not included: there is no APNs/Firebase setup and the plugin is not installed.
 
 ## Tech stack
 
@@ -90,6 +89,7 @@ Names only. Never commit values. `VITE_*` variables that client code references 
 - `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (the on-demand Naver fetcher is disabled)
 - `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` (new-release cron only)
 - `INDEXNOW_KEY`
+- `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_CLIENT_ID` (revoking Sign in with Apple on account deletion)
 - Set by the platform: `VERCEL_URL`, `NODE_ENV`
 
 Some code also accepts `VITE_`-prefixed or alias names as fallbacks: `VITE_SUPABASE_URL`, `VITE_SUPABASE_SERVICE_ROLE_KEY`, `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_DISCOGS_PAT`, `VITE_ALADIN_TTB_KEY`, `VITE_SPOTIFY_CLIENT_ID`, `VITE_SPOTIFY_CLIENT_SECRET`.
@@ -109,6 +109,7 @@ Scripts that need the service role key should load both files: `dotenv.config({ 
 |---|---|
 | `/api/search-prices` | On-demand price search |
 | `/api/lp-submit` | Search Discogs and add an LP |
+| `/api/apple-revoke` | Revoke Sign in with Apple on account deletion |
 | `/api/admin/auth`, `/api/admin/db` | Admin sign-in and database actions |
 | `/api/cron/sync-all` | Daily job that calls the sync endpoints in turn |
 | `/api/hourly-sync` | Korean LP discovery and cleanup |
@@ -127,7 +128,7 @@ Scheduling:
 
 1. Apply the files in `supabase/migrations/` in name order. They assume the base tables (such as `lp_products`, `lp_offers`, `comments`) already exist.
 2. Supabase Auth: enable Google (and Apple for iOS).
-3. Add redirect URLs: `https://itsmyturn.app/**`, `http://localhost:7777/**`, `itsmyturn://auth/callback**`.
+3. Add redirect URLs: `https://itsmyturn.app/**`, `http://localhost:7777/**`, `itsmyturn://auth/callback`.
 
 ## Deployment
 
@@ -135,12 +136,11 @@ Scheduling:
 
 **Mobile:** build the web assets with production `VITE_*` values, then sync. Native OAuth returns to the app through `itsmyturn://auth/callback`, and API calls go to `https://itsmyturn.app`.
 
-iOS (macOS with Xcode and CocoaPods; deployment target 14.0; bundle ID `app.itsmyturn`):
+iOS (macOS with Xcode 26 and CocoaPods; deployment target 14.0). The bundle ID is set only in `ios/App/AppConfig.xcconfig`; it is currently `com.vinylplayer.app` and not final. Full steps and dashboard settings: [docs/IOS_APP_SETUP.md](./docs/IOS_APP_SETUP.md).
 
 ```bash
 npm ci
-npm run build
-npx cap sync ios
+npm run ios:sync
 npx cap open ios   # opens App.xcworkspace
 ```
 
@@ -157,11 +157,12 @@ npx cap open android
 
 Use Build > Generate Signed Bundle/APK.
 
-Note: `capacitor.config.ts` still has `appId: 'com.vinylplayer.app'`, which differs from the iOS bundle ID.
+Note: `appId` in `capacitor.config.ts` is the Android application ID. Do not change it for iOS.
 
 ## Documentation
 
 - [Capacitor implementation notes](./CAPACITOR_IMPLEMENTATION.md) (older; push and in-app wiring have changed since)
+- [iOS app setup](./docs/IOS_APP_SETUP.md)
 - [LP market guide](./docs/LP_MARKET_GUIDE.md)
 - [Hourly sync setup](./docs/HOURLY_SYNC_SETUP.md)
 - [TODO](./TODO.md)
