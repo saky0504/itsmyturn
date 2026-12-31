@@ -28,7 +28,7 @@ Push notifications are not included: there is no APNs/Firebase setup and the plu
 
 ## Tech stack
 
-React 18, TypeScript, Vite 5, Tailwind CSS v4, React Router, Supabase (Auth, Postgres, Realtime), Vercel (hosting, functions, cron, Analytics, Speed Insights), Google Tag Manager and Google Analytics, Capacitor 7.
+React 18, TypeScript, Vite 5, Tailwind CSS v4, React Router, Supabase (Auth, Postgres, Realtime), Vercel (hosting, functions, cron, Analytics, Speed Insights), Google Tag Manager and Google Analytics, Capacitor 8.
 
 ## Project structure
 
@@ -48,7 +48,7 @@ index.html, admin.html   Vite entry points
 
 ## Local development
 
-Requires Node.js 20 (the version used in CI).
+Requires Node.js 20 (the version used in CI). The Capacitor CLI (`npx cap ...`) needs Node.js 22 or later.
 
 ```bash
 git clone https://github.com/saky0504/itsmyturn.git
@@ -68,19 +68,19 @@ npm run dev
 | `npm run preview` | Serve the build |
 | `npm run type-check` | TypeScript only |
 | `npm run lint` / `lint:fix` | ESLint |
+| `npm run test:blocked-words` | Check the comment word filter |
 | `npm run hourly-sync` | Run the data sync job |
 | `npm run fetch-lp-data` | Fetch LP data |
 | `npm run sync-lp-prices` | Sync prices |
 
 ## Environment variables
 
-Names only. Never commit values. `VITE_*` variables that client code references are embedded in the public JavaScript bundle.
+Names only. Never commit values. `VITE_*` variables end up in the public JavaScript bundle, so never put a secret in one.
 
 **Client (build time)**
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
-- `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_SUPABASE_SERVICE_ROLE_KEY`: referenced by admin screens. Because of the rule above, do not set the service role key (or other secrets) with a `VITE_` name in a deployed build.
 
-**Server (Vercel functions and middleware)**
+**Server only (Vercel functions and middleware). Never add a `VITE_` prefix to these.**
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
 - `ADMIN_PASSWORD` (admin sign-in)
 - `CRON_SECRET` (cron endpoints)
@@ -92,7 +92,7 @@ Names only. Never commit values. `VITE_*` variables that client code references 
 - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_CLIENT_ID` (revoking Sign in with Apple on account deletion)
 - Set by the platform: `VERCEL_URL`, `NODE_ENV`
 
-Some code also accepts `VITE_`-prefixed or alias names as fallbacks: `VITE_SUPABASE_URL`, `VITE_SUPABASE_SERVICE_ROLE_KEY`, `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_DISCOGS_PAT`, `VITE_ALADIN_TTB_KEY`, `VITE_SPOTIFY_CLIENT_ID`, `VITE_SPOTIFY_CLIENT_SECRET`.
+Some server code and scripts still accept these older names as fallbacks. Do not set the secret ones in Vercel or before building the web or mobile app: `VITE_SUPABASE_URL`, `VITE_SUPABASE_SERVICE_ROLE_KEY`, `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_DISCOGS_PAT`, `VITE_ALADIN_TTB_KEY`, `VITE_SPOTIFY_CLIENT_ID`, `VITE_SPOTIFY_CLIENT_SECRET`.
 
 **Scripts** (`.env` / `.env.local`)
 - Supabase URL and service role key, Discogs token, Aladin and Naver keys as above
@@ -136,7 +136,7 @@ Scheduling:
 
 **Mobile:** build the web assets with production `VITE_*` values, then sync. Native OAuth returns to the app through `itsmyturn://auth/callback`, and API calls go to `https://itsmyturn.app`.
 
-iOS (macOS with Xcode 26 and CocoaPods; deployment target 14.0). The bundle ID is set only in `ios/App/AppConfig.xcconfig`; it is currently `com.vinylplayer.app` and not final. Full steps and dashboard settings: [docs/IOS_APP_SETUP.md](./docs/IOS_APP_SETUP.md).
+iOS (macOS with Node.js 22+, Xcode 26 or 27, and CocoaPods; deployment target 15.0). The bundle ID is set only in `ios/App/AppConfig.xcconfig`; it is currently `com.vinylplayer.app` and not final. Full steps and dashboard settings: [docs/IOS_APP_SETUP.md](./docs/IOS_APP_SETUP.md).
 
 ```bash
 npm ci
@@ -146,7 +146,7 @@ npx cap open ios   # opens App.xcworkspace
 
 In Xcode, select the signing team, check the version and build number, then Product > Archive and upload.
 
-Android (Android Studio with JDK 21; min SDK 23, target SDK 35; application ID `com.vinylplayer.app`):
+Android (Node.js 22+, Android Studio 2025.2.1 or later with JDK 21; min SDK 24, target SDK 36; application ID `com.vinylplayer.app`):
 
 ```bash
 npm ci
