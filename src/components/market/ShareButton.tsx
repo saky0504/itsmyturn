@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Share2, X, Copy, QrCode, Check } from 'lucide-react';
 import { toast } from 'sonner';
+import { isNativeApp } from '../../lib/platform';
 
 interface ShareButtonProps {
   title: string;
@@ -29,6 +30,12 @@ export function ShareButton({ title, text, url, className }: ShareButtonProps) {
   const canUseNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const handleShare = async () => {
+    if (isNativeApp()) {
+      const { Share } = await import('@capacitor/share');
+      // 사용자가 공유 시트를 닫아도 reject 되므로 무시한다
+      await Share.share({ title, ...(text && { text }), url: buildShareUrl(url, 'native') }).catch(() => {});
+      return;
+    }
     if (canUseNativeShare) {
       try {
         await navigator.share({

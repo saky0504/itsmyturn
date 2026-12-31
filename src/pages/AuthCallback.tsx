@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { safeInternalPath } from '../lib/platform';
 
 export function AuthCallback() {
   const navigate = useNavigate();
@@ -14,7 +15,7 @@ export function AuthCallback() {
       // detectSessionInUrl이 default true이므로 getSession만 기다리면 됨
       await supabase.auth.getSession();
       if (cancelled) return;
-      const next = params.get('next') || '/';
+      const next = safeInternalPath(params.get('next'));
       navigate(next, { replace: true });
     };
 

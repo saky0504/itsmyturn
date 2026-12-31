@@ -7,6 +7,7 @@ import { toast, Toaster } from 'sonner';
 import { LpMarketAdmin } from '../components/admin/LpMarketAdmin';
 import { RatingsAdmin } from '../components/admin/RatingsAdmin';
 import { MembersAdmin } from '../components/admin/MembersAdmin';
+import { ReportsAdmin } from '../components/admin/ReportsAdmin';
 
 export function AdminApp() {
   const [comments, setComments] = useState<Comment[]>([]);
@@ -15,7 +16,7 @@ export function AdminApp() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [stats, setStats] = useState({ total: 0, today: 0, totalLikes: 0 });
   const [filterTrack, setFilterTrack] = useState('');
-  const [activeView, setActiveView] = useState<'board' | 'market' | 'ratings' | 'members'>('board');
+  const [activeView, setActiveView] = useState<'board' | 'reports' | 'market' | 'ratings' | 'members'>('board');
 
 // 관리자 API 호출 헬퍼 — 서버에서 발급받은 토큰을 사용
 const fetchAdminApi = async (action: string, payload: any) => {
@@ -290,6 +291,16 @@ const fetchAdminApi = async (action: string, payload: any) => {
             커뮤니티 관리
           </button>
           <button
+            onClick={() => setActiveView('reports')}
+            className={`rounded-2xl px-4 py-2 text-sm ${
+              activeView === 'reports'
+                ? 'bg-gray-900 text-white'
+                : 'bg-white text-gray-700 border border-gray-200'
+            }`}
+          >
+            댓글 신고
+          </button>
+          <button
             onClick={() => setActiveView('market')}
             className={`rounded-2xl px-4 py-2 text-sm ${
               activeView === 'market'
@@ -325,6 +336,8 @@ const fetchAdminApi = async (action: string, payload: any) => {
           <RatingsAdmin />
         ) : activeView === 'members' ? (
           <MembersAdmin />
+        ) : activeView === 'reports' ? (
+          <ReportsAdmin />
         ) : activeView === 'board' ? (
           <>
             {/* Stats Cards */}

@@ -25,6 +25,7 @@ import {
   type LpProduct,
 } from '../../data/lpMarket';
 import { useLpProducts } from '../../hooks/useLpProducts';
+import { isIosApp, webUrl } from '../../lib/platform';
 
 type SortKey = 'finalPrice' | 'rarity' | 'yield';
 
@@ -431,19 +432,19 @@ export function LpPriceList() {
               <X className="w-4 h-4" />
             </button>
             <div className="space-y-5 pt-4 text-center">
-              <img
+              {!isIosApp() && <img
                 src="/images/bymeacoffee.jpg"
                 alt="Buy me a Coffee"
                 className="w-full rounded-2xl shadow-md"
                 loading="lazy"
-              />
+              />}
               <p className="text-sm text-gray-600">
                 Internet Archive의 공공 도메인 음원과 Creative Commons 트랙을 기반으로 한
-                무료 LP 플레이어입니다. 작은 후원이 새로운 음원을 발견하는 데 큰 힘이 됩니다.
+                무료 LP 플레이어입니다.{!isIosApp() && ' 작은 후원이 새로운 음원을 발견하는 데 큰 힘이 됩니다.'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-gray-600">
                 <a
-                  href="/privacy-policy.html"
+                  href={webUrl('/privacy-policy.html')}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="underline hover:text-gray-900 transition-colors"
@@ -452,7 +453,7 @@ export function LpPriceList() {
                 </a>
                 <span>•</span>
                 <a
-                  href="/terms-of-service.html"
+                  href={webUrl('/terms-of-service.html')}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="underline hover:text-gray-900 transition-colors"

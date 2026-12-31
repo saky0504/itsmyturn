@@ -181,6 +181,18 @@ export default async function handler(
         result = await adminSupabase.from('comments').delete().neq('id', '00000000-0000-0000-0000-000000000000');
         break;
 
+      // --- Comment Reports ---
+      case 'listCommentReports':
+        result = await adminSupabase
+          .from('comment_reports')
+          .select('id, comment_id, reason, created_at, comment:comments(author, message, created_at)')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        break;
+      case 'dismissCommentReports':
+        result = await adminSupabase.from('comment_reports').delete().eq('comment_id', payload.commentId);
+        break;
+
       // --- LP Ratings (Admin) ---
       case 'deleteRating':
         result = await adminSupabase.from('lp_ratings').delete().eq('id', payload.id);

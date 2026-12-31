@@ -1,0 +1,4 @@
+// iOS 번들 ID 는 이 한 줄에서만 정한다. (아직 미확정 — App Store Connect 에 등록된 ID 확인 후 수정)
+// Xcode 의 Signing & Capabilities 화면에서 고치면 타깃 설정이 이 값을 덮어쓰므로 여기서 고친다.
+// 바꾼 뒤 함께 맞출 곳(Apple Developer, Supabase, Vercel)은 docs/IOS_APP_SETUP.md 참고.
+APP_BUNDLE_ID = com.vinylplayer.app

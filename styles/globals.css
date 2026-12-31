@@ -299,3 +299,16 @@ html {
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
 }
+
+/* 📱 앱에서만 노치·상태바·홈 인디케이터를 피한다. 웹에서는 아무 효과가 없다 (main.tsx 가 .native-app 을 붙인다) */
+.native-app .safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.native-app .safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.native-app [data-sonner-toaster][data-y-position='top'] {
+  margin-top: env(safe-area-inset-top);
+}

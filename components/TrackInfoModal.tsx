@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
 import { MessageCircle } from 'lucide-react';
 import { Track } from '@/hooks/useArchiveMusic';
+import { isIosApp, publicUrl } from '@/lib/platform';
 
 interface TrackInfoModalProps {
     isMobile: boolean;
@@ -113,7 +114,8 @@ export function TrackInfoModal({
                     >
                         💝 Donate to Internet Archive
                     </a>
-                    <a
+                    {/* 개발자 후원은 iOS 에서 인앱결제만 허용된다 (지침 3.1.1). 위의 비영리 단체 기부 링크는 Safari 로 열려 허용된다. */}
+                    {!isIosApp() && <a
                         href="https://buymeacoffee.com/mtfbwy"
                         target="_blank"
                         rel="noopener noreferrer"
@@ -133,7 +135,7 @@ export function TrackInfoModal({
                                 }
                             }}
                         />
-                    </a>
+                    </a>}
                 </div>
 
                 {/* Legal links and copyright */}
@@ -141,7 +143,7 @@ export function TrackInfoModal({
                     <div className="flex items-center justify-center gap-1.5 text-xs flex-wrap">
                         <button
                             onClick={() => {
-                                const url = window.location.origin + '/privacy-policy.html';
+                                const url = publicUrl('/privacy-policy.html');
                                 openInAppBrowser(url);
                             }}
                             className="text-gray-500 hover:text-gray-700 underline transition-colors bg-transparent border-none cursor-pointer p-0 font-[inherit] text-xs"
@@ -151,7 +153,7 @@ export function TrackInfoModal({
                         <span className="text-gray-400">•</span>
                         <button
                             onClick={() => {
-                                const url = window.location.origin + '/terms-of-service.html';
+                                const url = publicUrl('/terms-of-service.html');
                                 openInAppBrowser(url);
                             }}
                             className="text-gray-500 hover:text-gray-700 underline transition-colors bg-transparent border-none cursor-pointer p-0 font-[inherit] text-xs"

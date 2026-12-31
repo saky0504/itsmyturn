@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { isNativeApp } from './platform';
 
 // Support both Vite (browser) and Node.js environments
 const getEnv = (key: string) => {
@@ -20,7 +21,9 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     persistSession: true,
     storageKey: 'imt-auth',
     autoRefreshToken: true,
-    detectSessionInUrl: true,
+    // 앱은 딥링크로 받은 code 를 직접 교환한다 (src/lib/auth.ts). 웹은 기존 방식 그대로.
+    detectSessionInUrl: !isNativeApp(),
+    flowType: isNativeApp() ? 'pkce' : 'implicit',
   },
 });
 
@@ -34,5 +37,6 @@ export interface Comment {
   track_id?: string;
   track_title?: string;
   track_artist?: string;
+  user_id?: string | null;
 }
 

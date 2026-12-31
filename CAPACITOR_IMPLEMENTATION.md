@@ -1,3 +1,5 @@
+> ⚠️ 2025년 10월 당시 기록이다. 현재 iOS 구성은 [docs/IOS_APP_SETUP.md](docs/IOS_APP_SETUP.md) 를 본다. 푸시 알림은 제거되었다.
+
 # Capacitor Native Features Implementation
 
 ## ✅ 완료된 작업

@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { UserMenu } from '../auth/UserMenu';
 import { SubmitLpModal } from './SubmitLpModal';
+import { isIosApp } from '../../lib/platform';
 
 export function MarketHeader() {
   const [showSubmit, setShowSubmit] = useState(false);
   return (
-    <div className="sticky top-0 z-50 bg-background border-b border-border shadow-sm">
+    <div className="safe-top sticky top-0 z-50 bg-background border-b border-border shadow-sm">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-4" style={{ paddingRight: 'calc(var(--scrollbar-width, 0px) + clamp(1rem, 4vw, 2rem))' }}>
         <div className="flex items-center justify-between gap-6">
           <Link to="/" className="flex items-center gap-2 hover:opacity-80 transition-opacity">
@@ -41,7 +42,8 @@ export function MarketHeader() {
               </svg>
               <span className="hidden sm:inline">없는 앨범</span>
             </button>
-            <a
+            {/* 개발자 후원은 iOS 에서 인앱결제만 허용된다 (지침 3.1.1) */}
+            {!isIosApp() && <a
               href="https://buymeacoffee.com/mtfbwy"
               target="_blank"
               rel="noopener noreferrer"
@@ -62,7 +64,7 @@ export function MarketHeader() {
                   }
                 }}
               />
-            </a>
+            </a>}
             <UserMenu />
           </div>
         </div>

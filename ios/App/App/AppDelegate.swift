@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import Capacitor
 
 @UIApplicationMain
@@ -7,7 +8,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // 음악 플레이어: 무음 스위치와 무관하게 소리가 나고 백그라운드에서도 재생이 이어지도록 한다.
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
         return true
     }
 

@@ -10,6 +10,7 @@
  *   - master_id dedup + 블록리스트 (importRelease가 처리)
  */
 import { searchDiscogs, importRelease } from './lib/discogs-import';
+import { nativeCorsHeaders } from '../api-lib/native-cors';
 
 export const config = { runtime: 'edge' };
 
@@ -103,6 +104,15 @@ function json(body: unknown, status = 200): Response {
 }
 
 export default async function handler(req: Request): Promise<Response> {
+  const cors = nativeCorsHeaders(req);
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+  const res = await handleSubmit(req);
+  Object.entries(cors).forEach(([name, value]) => res.headers.set(name, value));
+  return res;
+}
+
+async function handleSubmit(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json({ ok: false, reason: 'method' }, 405);
 
   let body: any;

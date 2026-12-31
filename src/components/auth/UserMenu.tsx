@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { User as UserIcon, LogOut } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { signInWithGoogle, signOut } from '../../lib/auth';
+import { signOut } from '../../lib/auth';
+import { isIosApp } from '../../lib/platform';
+import { useLogin } from '../../hooks/useLogin';
 import { GoogleIconMono } from './GoogleIconMono';
 import { UserAvatar } from './UserAvatar';
 import { toast } from 'sonner';
@@ -22,6 +24,7 @@ export function UserMenu({ size = 'sm' }: UserMenuProps = {}) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const login = useLogin();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,15 +34,6 @@ export function UserMenu({ size = 'sm' }: UserMenuProps = {}) {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
-
-  const handleLogin = async () => {
-    try {
-      await signInWithGoogle(location.pathname + location.search);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '로그인에 실패했습니다';
-      toast.error(msg);
-    }
-  };
 
   const handleLogout = async () => {
     try {
@@ -60,11 +54,11 @@ export function UserMenu({ size = 'sm' }: UserMenuProps = {}) {
   if (!user) {
     return (
       <button
-        onClick={handleLogin}
+        onClick={() => login(location.pathname + location.search)}
         className={`relative ${sz.box} bg-white/80 rounded-full backdrop-blur-sm flex items-center justify-center text-gray-700 hover:bg-white hover:text-gray-900 transition-colors`}
-        aria-label="Google로 로그인"
+        aria-label={isIosApp() ? '로그인' : 'Google로 로그인'}
       >
-        <GoogleIconMono className={sz.icon} />
+        {isIosApp() ? <UserIcon className={sz.icon} /> : <GoogleIconMono className={sz.icon} />}
       </button>
     );
   }

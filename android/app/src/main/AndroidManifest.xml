@@ -21,6 +21,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 로그인 복귀 딥링크 (src/lib/platform.ts 의 NATIVE_AUTH_CALLBACK) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="itsmyturn" android:host="auth" />
+            </intent-filter>
         </activity>
 
         <provider
@@ -34,9 +41,6 @@
 
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
-    
-    <!-- Push Notifications -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     
     <!-- Background Audio -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
