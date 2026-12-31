@@ -1,4 +1,5 @@
-import { next, rewrite } from '@vercel/edge';
+import { next } from '@vercel/edge';
+import { isCurrentPrice } from './src/lib/offer-freshness';
 
 export const config = {
   matcher: ['/market/lp/:id*'],
@@ -14,10 +15,14 @@ interface ProductMeta {
   title: string;
   artist: string | null;
   cover: string | null;
+  /** 현재가로 볼 수 있는 offer(isCurrentPrice) 중 최저가와 그 개수 */
   lowestPrice: number | null;
   offerCount: number;
-  /** false면 offer 조회에 실패해 가격을 모르는 상태 ("판매처 없음"과 다름) */
-  offersKnown: boolean;
+  /**
+   * lowestPrice가 없는 이유를 구분한다.
+   * none: 판매처 없음 / outdated: 판매처는 있으나 가격이 오래됨 / unknown: 조회 실패
+   */
+  offerState: 'current' | 'outdated' | 'none' | 'unknown';
   releaseDate: string | null;
   label: string | null;
   genres: string[];
@@ -109,22 +114,26 @@ export async function fetchProduct(id: string): Promise<ProductLookup> {
     }
 
     const offersRes = await query(
-      `lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available`
+      `lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available,channel_id,last_checked`
     ).catch(() => null);
     let lowestPrice: number | null = null;
     let offerCount = 0;
-    const offersKnown = offersRes?.ok ?? false;
+    let offerState: ProductMeta['offerState'] = 'unknown';
     if (offersRes?.ok) {
       const offers = (await offersRes.json()) as Array<{
         base_price: number | null;
         shipping_fee: number | null;
         is_stock_available: boolean | null;
+        channel_id: string | null;
+        last_checked: string | null;
       }>;
       const available = offers.filter((o) => o.is_stock_available !== false && o.base_price);
-      offerCount = available.length;
-      if (available.length > 0) {
+      const current = available.filter((o) => isCurrentPrice(o));
+      offerCount = current.length;
+      offerState = current.length > 0 ? 'current' : available.length > 0 ? 'outdated' : 'none';
+      if (current.length > 0) {
         lowestPrice = Math.min(
-          ...available.map((o) => (o.base_price || 0) + (o.shipping_fee || 0))
+          ...current.map((o) => (o.base_price || 0) + (o.shipping_fee || 0))
         );
       }
     }
@@ -138,7 +147,7 @@ export async function fetchProduct(id: string): Promise<ProductLookup> {
         cover: product.cover,
         lowestPrice,
         offerCount,
-        offersKnown,
+        offerState,
         releaseDate: product.release_date,
         label: product.label,
         genres: product.genres || [],
@@ -179,9 +188,12 @@ function buildBodyContent(product: ProductMeta, url: string): string {
 
   const priceHtml = product.lowestPrice
     ? `<p><strong>최저가: ${formatKrw(product.lowestPrice)}</strong> · ${product.offerCount}개 판매처 비교</p>`
-    : product.offersKnown
-      ? '<p>현재 등록된 판매처가 없습니다.</p>'
-      : '';
+    : {
+        current: '',
+        outdated: '<p>최근 확인된 가격이 없습니다. 판매처에서 현재 가격을 확인해 주세요.</p>',
+        none: '<p>현재 등록된 판매처가 없습니다.</p>',
+        unknown: '',
+      }[product.offerState];
 
   const coverHtml = product.cover
     ? `<img src="${escapeHtml(product.cover)}" alt="${escapeHtml(fullTitle)} 앨범 커버" width="400" height="400" />`
@@ -367,9 +379,9 @@ export default async function middleware(request: Request) {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': product.offersKnown
-        ? 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600'
-        : 'no-store',
+      'Cache-Control': product.offerState === 'unknown'
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
       'x-og-injected': '1',
     },
   });

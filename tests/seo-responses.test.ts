@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import middleware from '../middleware';
 import { fetchProduct as fetchOgProduct } from '../api/og/lp/[id]';
 import sitemap from '../api/sitemap';
+import { OFFER_PRICE_MAX_AGE_DAYS, UNREFRESHABLE_CHANNELS, isCurrentPrice } from '../src/lib/offer-freshness';
 
 const ID = '11111111-2222-4333-8444-555555555555';
 const PRODUCT = { id: ID, title: 'Tapestry', artist: 'Carole King', track_list: [] };
@@ -9,6 +10,10 @@ const INDEX_HTML = '<html><head><title>x</title></head><body><div id="root"></di
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const offerRow = (base_price: number, channel_id: string, last_checked: string | null = daysAgo(1)) =>
+  ({ base_price, shipping_fee: 0, is_stock_available: true, channel_id, last_checked });
 
 interface Routes {
   product?: () => Response;
@@ -63,7 +68,7 @@ describe('middleware', () => {
   });
 
   it('있는 상품은 메타를 넣어 200', async () => {
-    mockFetch({ offers: () => json([{ base_price: 40000, shipping_fee: 0, is_stock_available: true }]) });
+    mockFetch({ offers: () => json([offerRow(40000, 'yes24')]) });
     const res = await visit();
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toContain('s-maxage=300');
@@ -116,6 +121,47 @@ describe('middleware', () => {
       expect(await res.text()).not.toContain('현재 등록된 판매처가 없습니다');
     },
   );
+});
+
+describe('middleware 최저가', () => {
+  const page = async (offers: unknown[]) => {
+    mockFetch({ offers: () => json(offers) });
+    return (await visit()).text();
+  };
+
+  it('재수집 불가 채널과 오래된 가격은 더 싸도 쓰지 않는다', async () => {
+    const html = await page([
+      ...[...UNREFRESHABLE_CHANNELS].map(channel => offerRow(10000, channel)),
+      offerRow(20000, 'kyobo', daysAgo(OFFER_PRICE_MAX_AGE_DAYS + 1)),
+      offerRow(45000, 'yes24'),
+      offerRow(47000, 'gimbab'),
+    ]);
+    expect(html).toContain('It&#39;s My Turn 최저가 45,000원');
+    expect(html).toContain('"lowPrice":45000');
+    expect(html).toContain('"offerCount":2');
+    expect(html).not.toMatch(/10,000원|20,000원/);
+  });
+
+  it('최신 가격이 없으면 가격 없이, 판매처 없음과 다른 문구로 응답한다', async () => {
+    const html = await page([offerRow(30000, 'aladin'), offerRow(30000, 'yes24', daysAgo(60))]);
+    expect(html).toContain('최근 확인된 가격이 없습니다');
+    expect(html).not.toContain('현재 등록된 판매처가 없습니다');
+    expect(html).not.toContain('AggregateOffer');
+    expect(html).not.toContain('30,000원');
+  });
+
+  it('offer가 아예 없으면 판매처 없음', async () => {
+    expect(await page([])).toContain('현재 등록된 판매처가 없습니다');
+  });
+
+  it('기준일 경계와 확인 시각 누락', () => {
+    const now = Date.parse('2026-12-31T00:00:00Z');
+    const at = (last_checked: string | null) => isCurrentPrice({ channel_id: 'yes24', last_checked }, now);
+    expect(at('2026-12-01T00:00:00Z')).toBe(true);
+    expect(at('2026-11-30T23:59:59Z')).toBe(false);
+    expect(at(null)).toBe(false);
+    expect(at('???')).toBe(false);
+  });
 });
 
 describe('sitemap', () => {
