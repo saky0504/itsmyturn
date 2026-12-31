@@ -1,29 +1,22 @@
 /**
  * 가격 표시·저장 규칙. 화면(src)과 서버(api/search-prices.ts)가 같이 쓴다.
- * 다른 모듈을 import 하지 않는 순수 함수만 둔다.
+ * 순수 함수만 둔다. 서버가 Node ESM 으로 실행하므로 import 에 .js 확장자가 필요하다.
+ * "현재가" 기준은 offer-freshness.ts 에 있다.
  */
+import { isCurrentPrice } from './offer-freshness.js';
 
 export type OfferBadge = 'fresh' | 'lowest' | 'exclusive' | 'used' | 'out-of-print';
 
 /** 화면이 차례로 조회하는 채널 */
 export const LIVE_VENDORS = ['yes24', 'kyobo', 'gimbab', 'discogs', 'dope'] as const;
 
-/**
- * 더 이상 수집할 수 없는 채널. 저장된 가격은 날짜와 상관없이 "오래된 가격"으로 본다.
- * 네이버 쇼핑 API 2026-07-31 종료, 알라딘 OpenAPI 2026-10-30 종료, 번개장터 robots.txt 전체 차단.
- * '-api' 는 scripts/sync-lp-data.ts 가 쓰는 채널 이름이다.
- */
-const RETIRED_CHANNELS = new Set(['naver', 'naver-api', 'aladin', 'aladin-api', 'bunjang']);
-
 const HOUR_MS = 60 * 60 * 1000;
 const PRICE_TTL_MS = 24 * HOUR_MS;
 /** Discogs 데이터는 6시간이 지나면 보여주지 않는다. 경계에서 넘기지 않게 조금 일찍 만료시킨다. */
 const DISCOGS_TTL_MS = 5.5 * HOUR_MS;
-export const STALE_AFTER_DAYS = 30;
 
 interface DatedOffer {
   channelId: string;
-  vendorName: string;
   lastChecked?: string | null;
 }
 
@@ -41,9 +34,7 @@ export const isWithinTtl = (channelId: string, lastChecked: string | null | unde
 export const isOverseasChannel = (channelId: string): boolean => channelId === 'discogs';
 
 export const isStaleOffer = (offer: DatedOffer, now = Date.now()): boolean =>
-  RETIRED_CHANNELS.has(offer.channelId) ||
-  offer.vendorName.startsWith('알라딘') ||
-  ageMs(offer.lastChecked, now) > STALE_AFTER_DAYS * 24 * HOUR_MS;
+  !isCurrentPrice({ channel_id: offer.channelId, last_checked: offer.lastChecked ?? null }, now);
 
 /** 저장된 offer 를 화면 구역별로 나눈다. 6시간이 지난 Discogs 가격은 어디에도 넣지 않는다. */
 export function partitionOffers<T extends DatedOffer>(offers: T[], now = Date.now()) {
@@ -82,9 +73,10 @@ export function vendorsToRefresh(offers: DatedOffer[], now = Date.now()): string
   return isDiscogsExpired ? ['discogs'] : [];
 }
 
-/** 새 결과로 교체할 채널. 결과에 없는 채널의 기존 가격은 지우지 않는다. */
-export const channelsToReplace = (offers: { channelId: string }[]): string[] =>
-  [...new Set(offers.map(offer => offer.channelId))];
+/** 새 결과로 교체할 "채널+판매처". 결과에 없는 판매처의 기존 가격은 지우지 않는다. */
+export const sellersToReplace = (offers: { channelId: string; vendorName: string }[]) =>
+  [...new Map(offers.map(({ channelId, vendorName }) =>
+    [JSON.stringify([channelId, vendorName]), { channelId, vendorName }])).values()];
 
 export interface ShippingInfo {
   /** false 면 배송비 0 은 "무료"가 아니라 "모름"이다 */

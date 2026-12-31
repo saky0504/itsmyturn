@@ -13,12 +13,12 @@ import { searchOverseasOffers } from '../api-lib/shopify-catalog.js';
 import { searchYes24Api } from '../api-lib/yes24-api.js';
 import {
   channelTtlMs,
-  channelsToReplace,
   decodeBadge,
   decodeShippingPolicy,
   describeShipping,
   encodeShippingPolicy,
   isWithinTtl,
+  sellersToReplace,
 } from '../src/lib/offerRules.js';
 
 
@@ -206,7 +206,7 @@ export default async function handler(
 
     const searchStartTime = Date.now();
 
-    let offers: any[] = [];
+    let offers: VendorOffer[] = [];
     let searchTime = 0;
     try {
       offers = (await collectPricesForProduct(identifier)).map(offer => ({
@@ -263,14 +263,17 @@ export default async function handler(
         if (insertError) {
           console.error('[가격 검색 API] ⚠️ 새 오퍼 삽입 오류 (기존 오퍼 유지):', insertError);
         } else {
-          const { error: deleteError } = await supabase
-            .from('lp_offers')
-            .delete()
-            .eq('product_id', productId)
-            .in('channel_id', channelsToReplace(offers))
-            .lt('last_checked', checkedAt);
-          if (deleteError) {
-            console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', deleteError);
+          for (const { channelId, vendorName } of sellersToReplace(offers)) {
+            const { error: deleteError } = await supabase
+              .from('lp_offers')
+              .delete()
+              .eq('product_id', productId)
+              .eq('channel_id', channelId)
+              .eq('vendor_name', vendorName)
+              .lt('last_checked', checkedAt);
+            if (deleteError) {
+              console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', deleteError);
+            }
           }
         }
 

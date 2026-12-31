@@ -1,7 +1,7 @@
 /** 가격 출처 로직 확인. 네트워크·DB 를 쓰지 않는다. 상품 데이터는 모두 지어낸 것이다. */
 import { isDeepStrictEqual } from 'node:util';
 import {
-  channelsToReplace, decodeBadge, decodeShippingPolicy, describeShipping, encodeShippingPolicy, isStaleOffer, isWithinTtl,
+  sellersToReplace, decodeBadge, decodeShippingPolicy, describeShipping, encodeShippingPolicy, isStaleOffer, isWithinTtl,
   partitionOffers, pickBestOffer, sortOverseasOffers, vendorsToRefresh, LIVE_VENDORS,
 } from '../src/lib/offerRules';
 import { collectMatches, fromMinorUnits, isOverseasLpMatch, toOverseasOffers, type CatalogVariant } from '../api-lib/shopify-catalog';
@@ -95,7 +95,6 @@ check('29일', isStaleOffer(offer('yes24', 1, 29 * 24), NOW), false);
 check('31일', isStaleOffer(offer('yes24', 1, 31 * 24), NOW), true);
 check('확인 날짜 없음', isStaleOffer(offer('yes24', 1, 0, { lastChecked: '' }), NOW), true);
 check('종료 채널은 최근이어도', ['naver', 'naver-api', 'aladin', 'aladin-api', 'bunjang'].every(c => isStaleOffer(offer(c, 1, 1), NOW)), true);
-check('알라딘(mega-book)', isStaleOffer(offer('mega-book', 1, 1, { vendorName: '알라딘' }), NOW), true);
 const mixed = [offer('yes24', 40000, 1), offer('aladin', 10000, 1), offer('discogs', 20000, 1), offer('kyobo', 5000, 40 * 24), offer('dope', 30000, 1, { inStock: false })];
 const parts = partitionOffers(mixed, NOW);
 check('구역', [parts.domestic, parts.overseas, parts.stale].map(g => g.map(o => o.channelId)), [['yes24', 'dope'], ['discogs'], ['aladin', 'kyobo']]);
@@ -111,7 +110,8 @@ check('24시간 경과 → 전체', vendorsToRefresh([offer('yes24', 1, 25)], NO
 check('종료 채널은 조회하지 않음', LIVE_VENDORS.some(vendor => ['naver', 'aladin', 'bunjang'].includes(vendor)), false);
 
 // --- 저장 ---
-check('교체 채널', channelsToReplace([{ channelId: 'yes24' }, { channelId: 'kyobo' }, { channelId: 'yes24' }]), ['yes24', 'kyobo']);
+const seller = (channelId: string, vendorName: string) => ({ channelId, vendorName });
+check('교체 단위는 채널+판매처', sellersToReplace([seller('mall', 'A'), seller('mall', 'B'), seller('mall', 'A')]), [seller('mall', 'A'), seller('mall', 'B')]);
 const row = (extra = {}) => ({ badge: null, shipping_policy: '', channel_id: 'yes24', vendor_name: 'YES24', url: 'https://www.yes24.com/1', ...extra });
 for (const badge of ['used', 'out-of-print'] as const) {
   const stored = encodeShippingPolicy('5만원 무료', badge);
