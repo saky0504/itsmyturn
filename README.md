@@ -1,375 +1,179 @@
-# 🎵 It's My Turn
+# It's My Turn
 
-**Premium Vinyl LP Turntable Music Player with Free Vintage Music**
+A turntable-style music player and a vinyl LP price comparison market. Web and Capacitor (iOS/Android) from one codebase.
 
-A beautiful, interactive vinyl turntable interface built with React, TypeScript, and Capacitor for web and mobile platforms.
+Live: [itsmyturn.app](https://itsmyturn.app)
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
-![Platform](https://img.shields.io/badge/platform-Web%20%7C%20iOS%20%7C%20Android-lightgrey.svg)
+## Features
 
-🌐 **Live Demo:** [itsmyturn.app](https://itsmyturn.app)
+**Player (`/`)**
+- Turntable UI streaming vintage music from the [Internet Archive](https://archive.org)
+- Native app: haptic feedback, background audio (iOS), share, in-app review prompt, in-app browser
 
----
+**LP market (`/market`)**
+- LP catalogue, list and detail pages (`/market/list`, `/market/lp/:productId`, `/market/channels/:channelId`)
+- Price comparison across record shops, with on-demand price search (`/api/search-prices`)
+- "Add an LP" form backed by Discogs (`/api/lp-submit`), rate-limited per IP
 
-## ✨ Features
+**Accounts and community**
+- Sign in with Google; Sign in with Apple in the iOS app (Supabase Auth)
+- LP ratings (1-10), comments (signed-in or nickname), comment votes, reputation and achievements
+- Profile page (`/profile`): display name, avatar, account deletion
+- Comment reporting (the reported comment is hidden on that device)
 
-### 🎨 **User Interface**
-- 💿 **Interactive LP turntable** with realistic vinyl groove patterns
-- 📱 **Responsive design** optimized for mobile and desktop
-- 🎨 **Beautiful gradient UI** with smooth rotations and animations
-- 🌈 **Touch/swipe/click controls** for intuitive playback
+**Admin (`/admin.html`)**
+- Comments, LP ratings, members (reputation, protected flag, deletion) and LP market management
+- Comment reports have no admin screen; read the `comment_reports` table in Supabase
 
-### 🎵 **Music Experience**
-- 🎼 **Free vintage music** from Internet Archive (Public Domain)
-- 🎹 **Multiple genres**: Jazz, Classical, Blues, Swing, Folk
-- ⚡ **Optimized loading**: 3-track quick load + 17-track background loading
-- 🎯 **Smart filtering**: Auto-skip tracks over 7 minutes
-- 🔄 **Auto-play**: Seamless track transitions
+Push notifications are not enabled: no APNs/Firebase setup, and the app does not request the permission.
 
-### 📱 **Native Mobile Features** (iOS/Android)
-- 🔔 **Push Notifications**: Stay updated with new features
-- 📳 **Haptic Feedback**: Tactile response for play/pause and track changes
-- 🎵 **Background Audio**: Continue playing when app is in background
-- ⭐ **In-App Review**: Periodic review prompts (7-day interval)
-- 🔗 **In-App Browser**: Legal pages open within the app
-- 📤 **Share**: Share tracks and app with friends
+## Tech stack
 
-### 🌐 **Web Features**
-- 📊 **Vercel Analytics**: User behavior tracking
-- ⚡ **Speed Insights**: Performance monitoring
-- 🔍 **SEO Optimized**: Google Search Console, Naver Search Advisor
-- 🖼️ **Social Sharing**: Open Graph and Twitter Card meta tags
-- 🗣️ **Community Board**: User interaction and feedback
+React 18, TypeScript, Vite 5, Tailwind CSS v4, React Router, Supabase (Auth, Postgres, Realtime), Vercel (hosting, functions, cron, Analytics, Speed Insights), Google Tag Manager and Google Analytics, Capacitor 7.
 
----
+## Project structure
 
-## 🚀 Quick Start
+```
+src/                 App, pages (market, profile, auth callback), auth, hooks, lib
+components/          Player, community board, admin screens, ui/
+api/                 Vercel functions
+api-lib/             Code shared by the functions (price search, DB ingest)
+scripts/             Data collection and cleanup, local API server
+supabase/            SQL migrations and edge functions
+middleware.ts        Meta tags for crawlers on /market/lp/*
+android/, ios/       Capacitor native projects
+public/              Static files, privacy policy, terms of service
+index.html, admin.html   Vite entry points
+.github/workflows/   hourly-sync
+```
 
-### Web Development
+## Local development
+
+Requires Node.js 20 (the version used in CI).
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/saky0504/itsmyturn.git
 cd itsmyturn
-
-# 2. Install dependencies
 npm install
-
-# 3. Set up environment variables
-# Create .env file with:
-VITE_SUPABASE_URL=your-supabase-url
-VITE_SUPABASE_ANON_KEY=your-supabase-key
-VITE_ADMIN_PASSWORD=your-admin-password
-
-# 4. Run development server
+# create .env (see "Environment variables")
 npm run dev
-
-# 5. Open browser
-# http://localhost:5173
 ```
 
-### Mobile App Development
+- Web app: `http://localhost:7777`
+- `npm run dev` also starts `scripts/local-api-server.ts` on port 3001 (proxied at `/api`). It reads `.env` only and serves only `/api/search-prices` and `/api/admin/db`. Other functions, including `/api/lp-submit` and `/api/admin/auth`, do not run locally.
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Vite and the local API server |
+| `npm run build` | Type check and production build into `dist/` |
+| `npm run preview` | Serve the build |
+| `npm run type-check` | TypeScript only |
+| `npm run lint` / `lint:fix` | ESLint |
+| `npm run hourly-sync` | Run the data sync job |
+| `npm run fetch-lp-data` | Fetch LP data |
+| `npm run sync-lp-prices` | Sync prices |
+
+## Environment variables
+
+Names only. Never commit values. `VITE_*` variables that client code references are embedded in the public JavaScript bundle.
+
+**Client (build time)**
+- `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
+- `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_SUPABASE_SERVICE_ROLE_KEY`: referenced by admin screens. Because of the rule above, do not set the service role key (or other secrets) with a `VITE_` name in a deployed build.
+
+**Server (Vercel functions and middleware)**
+- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
+- `ADMIN_PASSWORD` (admin sign-in)
+- `CRON_SECRET` (cron endpoints)
+- `DISCOGS_TOKEN`, `DISCOGS_ACCESS_TOKEN`, `DISCOGS_USER_AGENT`
+- `ALADIN_TTB_KEY`
+- `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (the on-demand Naver fetcher is disabled)
+- `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` (new-release cron only)
+- `INDEXNOW_KEY`
+- Set by the platform: `VERCEL_URL`, `NODE_ENV`
+
+Some code also accepts `VITE_`-prefixed or alias names as fallbacks: `VITE_SUPABASE_URL`, `VITE_SUPABASE_SERVICE_ROLE_KEY`, `VITE_ADMIN_PASSWORD`, `VITE_DISCOGS_TOKEN`, `VITE_DISCOGS_PAT`, `VITE_ALADIN_TTB_KEY`, `VITE_SPOTIFY_CLIENT_ID`, `VITE_SPOTIFY_CLIENT_SECRET`.
+
+**Scripts** (`.env` / `.env.local`)
+- Supabase URL and service role key, Discogs token, Aladin and Naver keys as above
+- `DISCOGS_CONSUMER_KEY`, `DISCOGS_CONSUMER_SECRET`
+- `API_PORT` (local API server; the Vite proxy expects 3001)
+
+Scripts that need the service role key should load both files: `dotenv.config({ path: ['.env.local', '.env'] })`.
+
+**GitHub Actions secrets** (`hourly-sync`): `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `DISCOGS_TOKEN`, `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`, `ALADIN_TTB_KEY`, `INDEXNOW_KEY`
+
+## Server functions and scheduled jobs
+
+| Path | Purpose |
+|---|---|
+| `/api/search-prices` | On-demand price search |
+| `/api/lp-submit` | Search Discogs and add an LP |
+| `/api/admin/auth`, `/api/admin/db` | Admin sign-in and database actions |
+| `/api/cron/sync-all` | Daily job that calls the sync endpoints in turn |
+| `/api/hourly-sync` | Korean LP discovery and cleanup |
+| `/api/cron/sync-{aladin,discogs,spotify,juno,metacritic}` | New and upcoming release collection |
+| `/api/sitemap` | Dynamic sitemap (`/sitemap.xml`) |
+| `/api/og`, `/api/og/lp/[id]` | Social share images |
+| `/api/test-env` | Reports which environment variables are set |
+
+Scheduling:
+- **Vercel cron** (`vercel.json`): `/api/cron/sync-all` daily at 00:00 UTC. Functions are limited to 10 seconds.
+- **GitHub Actions** (`.github/workflows/hourly-sync.yml`): runs `npm run hourly-sync` daily at 00:00 UTC (despite the name) and on manual dispatch. It opens an issue on failure.
+
+`scripts/hourly-sync.ts` imports `fetch-real-lp-data`, `sync-lp-data`, `cleanup`, `discover-korean-lps` and `notify-search-engines`. Do not delete any of them. Rules for Discogs scraping and cleanup are in [CLAUDE.md](./CLAUDE.md).
+
+## Database and auth setup
+
+1. Apply the files in `supabase/migrations/` in name order. They assume the base tables (such as `lp_products`, `lp_offers`, `comments`) already exist.
+2. Supabase Auth: enable Google (and Apple for iOS).
+3. Add redirect URLs: `https://itsmyturn.app/**`, `http://localhost:7777/**`, `itsmyturn://auth/callback**`.
+
+## Deployment
+
+**Web:** Vercel builds from GitHub. Quick successive pushes cancel earlier builds.
+
+**Mobile:** build the web assets with production `VITE_*` values, then sync. Native OAuth returns to the app through `itsmyturn://auth/callback`, and API calls go to `https://itsmyturn.app`.
+
+iOS (macOS with Xcode and CocoaPods; deployment target 14.0; bundle ID `app.itsmyturn`):
 
 ```bash
-# 1. Build web assets
+npm ci
 npm run build
-
-# 2. Sync with native platforms
-npx cap sync
-
-# 3. Open in IDE
-npx cap open android  # Android Studio
-npx cap open ios      # Xcode (Mac only)
-
-# 4. Run on device/emulator
-npx cap run android
-npx cap run ios
+npx cap sync ios
+npx cap open ios   # opens App.xcworkspace
 ```
 
----
+In Xcode, select the signing team, check the version and build number, then Product > Archive and upload.
 
-## 🔧 Tech Stack
-
-### Frontend
-- **React 18.2** - UI framework
-- **TypeScript 5.2** - Type safety
-- **Vite 5.0** - Lightning-fast build tool
-- **Tailwind CSS v4** - Utility-first CSS with `@import "tailwindcss";`
-- **Motion 10.16** - Advanced animations (Framer Motion)
-- **shadcn/ui** - 40+ beautiful UI components
-
-### Mobile (Capacitor 7.4)
-- **@capacitor/core** - Cross-platform runtime
-- **@capacitor/android** - Android platform
-- **@capacitor/ios** - iOS platform
-- **@capacitor/push-notifications** - Push messaging
-- **@capacitor/haptics** - Vibration feedback
-- **@capacitor/browser** - In-app browser
-- **@capacitor/share** - Native sharing
-- **@capacitor-community/in-app-review** - App review prompts
-
-### Backend & APIs
-- **Supabase** - Authentication and database
-- **Internet Archive API** - Free music streaming
-- **Google Analytics** - Web analytics
-- **Vercel Analytics** - User behavior tracking
-- **Firebase Cloud Messaging** - Push notifications (planned)
-
-### Deployment
-- **Vercel** - Web hosting with automatic deployments
-- **Google Play Store** - Android app distribution (planned)
-- **Apple App Store** - iOS app distribution (planned)
-
----
-
-## 📁 Project Structure
-
-```
-itsmyturn/
-├── src/
-│   ├── App.tsx                 # Main application component
-│   ├── main.tsx                # React entry point
-│   ├── admin.tsx               # Admin dashboard entry
-│   ├── AdminApp.tsx            # Admin dashboard component
-│   └── lib/
-│       ├── supabase.ts         # Supabase client
-│       └── capacitor-plugins.ts # Native features integration
-├── components/
-│   ├── VinylPlayer.tsx         # Main turntable component (2600+ lines)
-│   ├── CommunityBoard.tsx      # Community interaction
-│   └── ui/                     # shadcn/ui components (40+)
-├── android/                    # Android native project
-├── ios/                        # iOS native project
-├── public/
-│   ├── privacy-policy.html     # Privacy policy page
-│   ├── terms-of-service.html   # Terms of service page
-│   ├── robots.txt              # SEO crawler rules
-│   └── manifest.webmanifest    # PWA manifest
-├── styles/
-│   └── globals.css             # Tailwind v4 styles
-├── capacitor.config.ts         # Capacitor configuration
-├── vercel.json                 # Vercel deployment config
-└── index.html                  # Entry HTML with SEO meta tags
-```
-
----
-
-## 🎯 Performance Optimizations
-
-### Audio Loading Strategy
-- **Stage 1**: Load 3 tracks with metadata only (0.5-1s)
-- **Stage 2**: Load 17 additional tracks in background (lazy)
-- **On Play**: Switch to full audio preload (`preload='auto'`)
-- **Result**: 80% faster initial load, 70% less memory usage
-
-### Code Splitting
-- Lazy loading of non-critical components
-- Optimized bundle size with Vite tree-shaking
-- Efficient chunk splitting for faster initial page load
-
----
-
-## 📱 Platform-Specific Features
-
-### Web Only
-- Vercel Analytics & Speed Insights
-- Google Tag Manager integration
-- SEO meta tags and Open Graph images
-- Responsive viewport optimization
-
-### Mobile App Only
-- Push notifications with FCM
-- Haptic feedback on interactions
-- Background audio playback
-- In-app review prompts
-- Native share dialog
-- In-app browser for legal pages
-
----
-
-## 📜 Available Scripts
+Android (Android Studio with JDK 21; min SDK 23, target SDK 35; application ID `com.vinylplayer.app`):
 
 ```bash
-# Development
-npm run dev          # Start Vite dev server (localhost:5173)
-
-# Build & Preview
-npm run build        # TypeScript compile + Vite production build
-npm run preview      # Preview production build locally
-
-# Code Quality
-npm run lint         # Run ESLint
-npm run lint:fix     # Auto-fix ESLint errors
-npm run type-check   # TypeScript type checking without emit
-
-# Deployment
-npm run deploy       # Deploy to GitHub Pages
-
-# Capacitor (Mobile)
-npx cap sync         # Sync web build to native projects
-npx cap open android # Open Android Studio
-npx cap open ios     # Open Xcode (Mac only)
-npx cap run android  # Build and run on Android device/emulator
-npx cap run ios      # Build and run on iOS device/simulator
-```
-
----
-
-## 🚢 Deployment
-
-### Vercel (Web) - Automatic
-
-```bash
-# Push to GitHub triggers automatic deployment
-git push origin main
-
-# Environment variables required in Vercel dashboard:
-# - VITE_SUPABASE_URL
-# - VITE_SUPABASE_ANON_KEY
-# - VITE_ADMIN_PASSWORD
-```
-
-### Android App
-
-```bash
-# 1. Build web assets
+npm ci
 npm run build
-
-# 2. Sync to Android
-npx cap sync
-
-# 3. Open Android Studio
+npx cap sync android
 npx cap open android
-
-# 4. Build signed APK/AAB for Play Store
-# (Use Android Studio Build > Generate Signed Bundle/APK)
 ```
 
-### iOS App (Mac required)
+Use Build > Generate Signed Bundle/APK.
 
-```bash
-# 1. Build web assets
-npm run build
+Note: `capacitor.config.ts` still has `appId: 'com.vinylplayer.app'`, which differs from the iOS bundle ID.
 
-# 2. Sync to iOS
-npx cap sync
+## Documentation
 
-# 3. Open Xcode
-npx cap open ios
+- [Capacitor implementation notes](./CAPACITOR_IMPLEMENTATION.md) (older; push and in-app wiring have changed since)
+- [LP market guide](./docs/LP_MARKET_GUIDE.md)
+- [Hourly sync setup](./docs/HOURLY_SYNC_SETUP.md)
+- [TODO](./TODO.md)
 
-# 4. Archive and upload to App Store
-# (Use Xcode Product > Archive)
-```
+## Legal
 
----
+- [Privacy Policy](https://itsmyturn.app/privacy-policy.html)
+- [Terms of Service](https://itsmyturn.app/terms-of-service.html)
+- Contact: ux@leesangkyun.com
 
-## 🔐 Legal & Compliance
+Music streamed by the player comes from the Internet Archive; rights depend on each item's license there.
 
-### Privacy & Terms
-- **Privacy Policy**: [/privacy-policy.html](https://itsmyturn.app/privacy-policy.html)
-- **Terms of Service**: [/terms-of-service.html](https://itsmyturn.app/terms-of-service.html)
-- **Contact**: ux@leesangkyun.com
-- **Effective Date**: October 22, 2025
+## License
 
-### Data Collection
-- Google Analytics (anonymized)
-- Vercel Analytics (user behavior)
-- Push notification tokens (with consent)
-- Music playback history (local storage)
-
-### Compliance
-- ✅ GDPR ready (EU)
-- ✅ Personal Information Protection Act (Korea)
-- ✅ CCPA considerations (California)
-
----
-
-## 🎯 Roadmap
-
-### ✅ Completed (v1.0)
-- [x] Premium vinyl turntable UI
-- [x] Internet Archive music integration
-- [x] Mobile-optimized responsive design
-- [x] Capacitor iOS/Android setup
-- [x] Push notifications infrastructure
-- [x] Haptic feedback implementation
-- [x] Background audio support
-- [x] In-app review system
-- [x] Privacy policy & Terms of Service
-- [x] SEO optimization (Google/Naver)
-- [x] Performance optimization (metadata-first loading)
-
-### 🔜 Planned (v1.1+)
-- [ ] Firebase Cloud Messaging integration
-- [ ] User authentication (Supabase Auth)
-- [ ] Playlist management
-- [ ] Favorite tracks system
-- [ ] Social sharing features
-- [ ] Play Store & App Store release
-- [ ] Offline playback (PWA)
-- [ ] Lyrics display integration
-
----
-
-## 🛠️ Development Guide
-
-### Required Tools
-- **Node.js** 18.x or higher
-- **npm** or **yarn**
-- **Android Studio** (for Android development)
-- **Xcode** (for iOS development, Mac only)
-
-### Environment Setup
-1. Copy `.env.example` to `.env` (if exists)
-2. Add Supabase credentials
-3. Run `npm install`
-4. Start development with `npm run dev`
-
-### Mobile Development
-1. Install Capacitor CLI: `npm install -g @capacitor/cli`
-2. Build web: `npm run build`
-3. Sync native: `npx cap sync`
-4. Open IDE: `npx cap open [android|ios]`
-
----
-
-## 📚 Documentation
-
-- [Capacitor Implementation Guide](./CAPACITOR_IMPLEMENTATION.md)
-- [Migration Guide](./MIGRATION_GUIDE.md)
-
----
-
-## 🙏 Acknowledgments
-
-- [Internet Archive](https://archive.org) - Free vintage music source
-- [Supabase](https://supabase.com) - Backend infrastructure
-- [Capacitor](https://capacitorjs.com) - Cross-platform mobile runtime
-- [shadcn/ui](https://ui.shadcn.com) - Beautiful UI components
-- [Tailwind CSS](https://tailwindcss.com) - Utility-first CSS
-- [Motion](https://motion.dev) - Advanced animations
-- [Vercel](https://vercel.com) - Web hosting and analytics
-
----
-
-## 📧 Contact
-
-**Developer:** BK  
-**Email:** ux@leesangkyun.com  
-**Website:** [itsmyturn.app](https://itsmyturn.app)  
-**GitHub:** [github.com/saky0504/itsmyturn](https://github.com/saky0504/itsmyturn)
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License.
-
-**Music Content:** All music streamed through this service is sourced from Internet Archive and is in the Public Domain or licensed under Creative Commons Attribution 3.0.
-
----
-
-© 2025 It's My Turn • All rights reserved
-
-Made with ❤️ and ☕ by BK
+MIT (as declared in `package.json`)
