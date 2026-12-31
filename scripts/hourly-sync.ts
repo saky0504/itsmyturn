@@ -14,7 +14,7 @@
 
 import { fetchAndStoreRealLpData } from './fetch-real-lp-data';
 import { syncAllProducts } from './sync-lp-data';
-import { cleanupBadProducts, cleanupBadOffers, cleanupDuplicateOffers, cleanupInvalidUrls } from './cleanup';
+import { runCleanup } from './cleanup';
 import { pingSitemap } from './notify-search-engines';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
@@ -125,17 +125,16 @@ async function hourlySync() {
     // 3. 존재하는 가격정보 적용 (syncAllProducts에서 이미 처리됨)
     console.log('✅ [3/4] 가격정보 적용 완료 (동기화 과정에서 처리됨)\n');
 
-    // 4. 데이터 정제 (잘못된 상품 및 가격 제거)
+    // 4. 데이터 정제 — 기본은 dry-run, CLEANUP_APPLY=true 일 때만 실제 삭제 (scripts/cleanup.ts)
+    let cleanupError: unknown = null;
     console.log('🧹 [4/4] 데이터 정제 작업...');
     try {
-      await cleanupBadProducts();
-      await cleanupBadOffers();
-      await cleanupDuplicateOffers();
-      await cleanupInvalidUrls(); // 잘못된 URL 제거 추가
+      await runCleanup();
       console.log('✅ 데이터 정제 완료\n');
     } catch (error) {
-      console.error('❌ 데이터 정제 실패 (치명적이지 않음):', error);
-      // 데이터 정제 실패는 치명적이지 않으므로 계속 진행
+      // 남은 단계는 마저 하되, 상한 초과 등이 묻히지 않도록 마지막에 실패로 끝낸다
+      console.error('❌ 데이터 정제 실패:', error);
+      cleanupError = error;
     }
 
     // 5. 검색엔진에 사이트맵 갱신 통보 (DB가 변경됐을 가능성 있음)
@@ -144,6 +143,8 @@ async function hourlySync() {
     } catch (e) {
       console.error('⚠️ sitemap ping 실패 (치명적이지 않음):', e);
     }
+
+    if (cleanupError) throw cleanupError;
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);
     console.log(`🎉 전체 동기화 작업 완료! (소요 시간: ${duration}초)`);
