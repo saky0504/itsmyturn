@@ -6,7 +6,8 @@ import { UserAvatar } from '../auth/UserAvatar';
 import { toast } from 'sonner';
 import { webUrl } from '../../lib/platform';
 import { CommentActions } from '../CommentActions';
-import { hasBlockedWord, useCommentModeration } from '../../lib/commentModeration';
+import { hasBlockedWord } from '../../lib/blockedWords';
+import { useCommentModeration } from '../../lib/commentModeration';
 
 interface LpCommentsProps {
   productId: string;

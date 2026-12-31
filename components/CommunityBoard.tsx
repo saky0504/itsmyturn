@@ -6,7 +6,8 @@ import { supabase, type Comment } from '../src/lib/supabase';
 import { toast } from 'sonner';
 import { webUrl } from '../src/lib/platform';
 import { CommentActions } from '../src/components/CommentActions';
-import { hasBlockedWord, useCommentModeration } from '../src/lib/commentModeration';
+import { hasBlockedWord } from '../src/lib/blockedWords';
+import { useCommentModeration } from '../src/lib/commentModeration';
 
 interface CommunityBoardProps {
   isOpen: boolean;

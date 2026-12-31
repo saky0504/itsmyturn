@@ -53,14 +53,3 @@ export function useCommentModeration() {
 
   return { isHidden, report, block, reset };
 }
-
-// 게시 전에 막는 최소한의 욕설·혐오 표현 목록. 앨범명에 흔한 단어나 일상어와 겹치는 표현은 넣지 않는다.
-const BLOCKED_WORDS = [
-  '씨발', '씨팔', '개새끼', '병신', '좆', '느금마', '니애미', '한남충', '김치녀', '틀딱',
-  'nigger', 'faggot', 'kike',
-];
-
-export const hasBlockedWord = (text: string): boolean => {
-  const normalized = text.toLowerCase().replace(/\s+/g, '');
-  return BLOCKED_WORDS.some(word => normalized.includes(word));
-};

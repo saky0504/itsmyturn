@@ -21,6 +21,7 @@
     "test-price-crawling": "tsx scripts/test-price-crawling.ts",
     "add-products": "tsx scripts/add-products-with-prices.ts",
     "aggressive-cleanup": "tsx scripts/aggressive-cleanup.ts",
+    "test:blocked-words": "tsx scripts/check-blocked-words.ts",
     "ios:sync": "npm run build && cap sync ios",
     "ios:assets": "capacitor-assets generate --ios",
     "capacitor:copy:after": "node scripts/clean-native-web-assets.mjs",
