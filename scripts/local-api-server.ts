@@ -14,10 +14,12 @@ import adminAuthHandler from '../api/admin/auth';
 const PORT = parseInt(process.env.API_PORT || '3001', 10);
 
 const server = http.createServer((req, res) => {
-    // CORS setup - allow frontend requests
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    // CORS setup - allow frontend requests (관리자 API 는 핸들러가 허용 출처를 직접 정함)
+    if (!req.url?.startsWith('/api/admin/')) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
 
     if (req.method === 'OPTIONS') {
         res.statusCode = 200;

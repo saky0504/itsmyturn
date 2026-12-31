@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import { getAdminPassword, getAdminTokenError } from '../../api-lib/admin-auth.js';
+import { setAdminCors } from '../../api-lib/admin-http.js';
 import { DISCOGS_RETRY_AFTER_SEC, DiscogsError, fetchDiscogsByEan } from '../../api-lib/discogs-ean.js';
 
 // Vercel Serverless Function Limit: 10s (Hobby)
@@ -11,14 +12,8 @@ export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
 ) {
-  // 1. CORS Headers for browser requests
-  response.setHeader('Access-Control-Allow-Credentials', 'true');
-  response.setHeader('Access-Control-Allow-Origin', '*');
-  response.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  response.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization'
-  );
+  // 1. CORS (허용된 출처만)
+  setAdminCors(request, response);
 
   // Handle preflight OPTIONS request
   if (request.method === 'OPTIONS') {

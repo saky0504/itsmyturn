@@ -1,5 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createAdminToken, getAdminPassword, safeEqual } from '../../api-lib/admin-auth.js';
+import {
+  FAILURE_DELAY_MS,
+  clearFailures,
+  getClientIp,
+  getLockSeconds,
+  recordFailure,
+  setAdminCors,
+} from '../../api-lib/admin-http.js';
 
 /**
  * Admin 인증 API
@@ -13,9 +21,7 @@ export default async function handler(
   response: VercelResponse,
 ) {
   // CORS
-  response.setHeader('Access-Control-Allow-Origin', '*');
-  response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setAdminCors(request, response);
 
   if (request.method === 'OPTIONS') {
     return response.status(200).end();
@@ -26,6 +32,13 @@ export default async function handler(
   }
 
   try {
+    const ip = getClientIp(request);
+    const lockSeconds = getLockSeconds(ip);
+    if (lockSeconds > 0) {
+      response.setHeader('Retry-After', String(lockSeconds));
+      return response.status(429).json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.' });
+    }
+
     const { password } = request.body;
 
     if (!password || typeof password !== 'string') {
@@ -41,8 +54,12 @@ export default async function handler(
     }
 
     if (!safeEqual(password, adminPassword)) {
+      recordFailure(ip); // 지연 전에 기록해야 동시 요청으로 우회되지 않음
+      await new Promise((r) => setTimeout(r, FAILURE_DELAY_MS));
       return response.status(401).json({ error: 'Invalid password' });
     }
+
+    clearFailures(ip);
 
     // 인증 성공 — 간단한 서명된 토큰 생성
     // 실제 프로덕션에서는 JWT를 사용하는 것이 좋지만,
