@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { toast } from 'sonner';
 import { createClient } from '@supabase/supabase-js';
 import { X, RefreshCw, Plus, ArrowUp, Combine, Trash2, Download } from 'lucide-react';
+import { fetchAdminApi } from '../../src/lib/adminApi';
 
 // Admin 전용 Supabase 클라이언트 (읽기 전용, RLS 적용)
 const adminSupabase = createClient(
@@ -11,113 +12,6 @@ const adminSupabase = createClient(
   import.meta.env.VITE_SUPABASE_ANON_KEY,
   { auth: { persistSession: false } }
 );
-
-// 서비스롤 클라이언트 (쓰기 작업 로컬 폴백용)
-const serviceSupabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY,
-  { auth: { persistSession: false } }
-);
-
-// API 없을 때 직접 Supabase로 실행하는 폴백
-async function directAdminAction(action: string, payload: any) {
-  const sb = serviceSupabase;
-  const now = new Date().toISOString();
-
-  switch (action) {
-    case 'insertProduct': {
-      const { data, error } = await sb.from('lp_products').insert(payload.data).select(payload.select || '*').single();
-      if (error) throw error;
-      return { data };
-    }
-    case 'updateProduct': {
-      const { data, error } = await sb.from('lp_products').update(payload.data).eq('id', payload.id).select(payload.select || '*');
-      if (error) throw error;
-      return { data };
-    }
-    case 'deleteProduct': {
-      const { error } = await sb.from('lp_products').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'insertOffer': {
-      const { error } = await sb.from('lp_offers').insert(payload.data);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'updateOffer': {
-      const { error } = await sb.from('lp_offers').update(payload.data).eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteOffer': {
-      const { error } = await sb.from('lp_offers').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteOffersByProductId': {
-      const { error } = await sb.from('lp_offers').delete().eq('product_id', payload.productId);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'moveOffersToNewProduct': {
-      const { data: newOffers } = await sb.from('lp_offers').select('id, vendor_name').eq('product_id', payload.newProductId);
-      const { data: oldOffers } = await sb.from('lp_offers').select('id, vendor_name').eq('product_id', payload.oldProductId);
-      const existingVendors = new Set((newOffers || []).map((o: any) => o.vendor_name));
-      const toMove: string[] = [], toDel: string[] = [];
-      for (const old of (oldOffers || [])) {
-        if (existingVendors.has(old.vendor_name)) { toDel.push(old.id); }
-        else { toMove.push(old.id); existingVendors.add(old.vendor_name); }
-      }
-      if (toDel.length > 0) await sb.from('lp_offers').delete().in('id', toDel);
-      if (toMove.length > 0) await sb.from('lp_offers').update({ product_id: payload.newProductId, updated_at: now }).in('id', toMove);
-      return { data: null };
-    }
-    case 'saveEditionDiscogs': {
-      if (!payload.discogsId) return { data: null };
-      const { error } = await sb.from('lp_editions').insert({ product_id: payload.productId, discogs_id: payload.discogsId, label: '병합' });
-      if (error?.code === '23505') return { data: null };
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteComment': {
-      const { error } = await sb.from('comments').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    default:
-      throw new Error(`Unknown action: ${action}`);
-  }
-}
-
-// 관리자 API 호출 헬퍼 (API 실패 시 직접 Supabase 폴백)
-async function fetchAdminApi(action: string, payload: any) {
-  const token = sessionStorage.getItem('admin_token') || import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
-  try {
-    const res = await fetch('/api/admin/db', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({ action, payload })
-    });
-
-    if (res.ok) return res.json();
-
-    // API 서버 없는 로컬 환경 (500/502/503) → 직접 Supabase 실행
-    if (res.status >= 500) return directAdminAction(action, payload);
-
-    const errorData = await res.json().catch(() => null);
-    throw new Error(errorData?.error || `API Error: ${res.status}`);
-  } catch (err: any) {
-    // 네트워크 연결 실패 (proxy 대상 없음) → 직접 Supabase 실행
-    if (err?.message?.includes('fetch') || err?.name === 'TypeError') {
-      return directAdminAction(action, payload);
-    }
-    throw err;
-  }
-}
 
 const DISCOGS_TOKEN = import.meta.env.VITE_DISCOGS_TOKEN;
 

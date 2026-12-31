@@ -3,6 +3,7 @@ import { Trash2, RefreshCw, Search } from 'lucide-react';
 import { Button } from '../ui/button';
 import { toast } from 'sonner';
 import { supabase as adminSupabase } from '../../src/lib/supabase';
+import { fetchAdminApi } from '../../src/lib/adminApi';
 
 interface RatingRow {
   id: string;
@@ -13,20 +14,6 @@ interface RatingRow {
   updated_at: string;
   product?: { title: string; artist: string } | null;
   profile?: { display_name: string | null; avatar_url: string | null } | null;
-}
-
-async function fetchAdminApi(action: string, payload: any) {
-  const token = sessionStorage.getItem('admin_token') || import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
-  const res = await fetch('/api/admin/db', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ action, payload }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.error || `API ${res.status}`);
-  }
-  return res.json();
 }
 
 export function RatingsAdmin() {
