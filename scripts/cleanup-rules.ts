@@ -12,6 +12,11 @@ export interface OfferRow {
     vendor_name: string | null;
     url: string | null;
     base_price: number | null;
+    shipping_fee: number | null;
+    shipping_policy: string | null;
+    is_stock_available: boolean | null;
+    badge: string | null;
+    edition_id: string | null;
     last_checked: string | null;
     created_at: string | null;
 }
@@ -23,17 +28,16 @@ export interface ProductRow {
     format: string | string[] | null;
 }
 
-export type CleanupRule = 'badProducts' | 'missingData' | 'badOffers' | 'duplicateOffers' | 'invalidUrls';
+export type CleanupRule = 'badProducts' | 'missingData' | 'badOffers' | 'exactDuplicates' | 'duplicateOffers' | 'invalidUrls';
 
 /**
  * 자동 정리를 허용하는 채널. 다시 수집할 수 있는 곳만 넣는다.
  *
  * 여기에 없는 채널은 전부 보호된다(새 채널·관리자가 직접 넣은 offer 포함).
- * - naver, naver-api: 쇼핑 검색 API가 2026-07-31 종료(NAVER_SHOP_API_DISCONTINUED).
- * - bunjang: 개인 중고 매물이라 같은 매물을 다시 얻는다는 보장이 없다.
+ * 재수집할 수 없는 채널과 그 이유는 src/lib/offer-freshness.ts 의 UNREFRESHABLE_CHANNELS 참고.
  */
 export const RECOLLECTABLE_CHANNELS: ReadonlySet<string> = new Set([
-    'aladin', 'aladin-api', 'yes24', 'kyobo', 'gimbab', 'discogs', 'dope',
+    'yes24', 'kyobo', 'gimbab', 'discogs', 'dope',
     'mega-book', 'indy-shop',
 ]);
 
@@ -95,8 +99,35 @@ function compareNewestFirst(a: OfferRow, b: OfferRow): number {
         || a.id.localeCompare(b.id);
 }
 
+/** 한 번의 수집에서 같은 결과가 두 번 저장된 것으로 볼 시간 차 */
+const SAME_INSERT_WINDOW_MS = 5000;
+
+/**
+ * 같은 수집에서 똑같은 내용으로 두 번 저장된 행. 지워도 동일한 행이 남으므로
+ * 재수집할 수 없는 보호 채널에도 적용한다. URL은 정규화하지 않고 원문 그대로 비교한다.
+ */
+export function findExactDuplicateOffers(offers: OfferRow[]): OfferRow[] {
+    const groups = new Map<string, OfferRow[]>();
+    for (const o of offers) {
+        if (!o.product_id || !o.url || !o.created_at) continue;
+        const key = JSON.stringify([
+            o.product_id, o.channel_id, o.vendor_name, o.url, o.base_price, o.shipping_fee,
+            o.shipping_policy, o.is_stock_available, o.badge, o.edition_id,
+        ]);
+        const group = groups.get(key);
+        if (group) group.push(o);
+        else groups.set(key, [o]);
+    }
+    return [...groups.values()].flatMap(group => {
+        const [kept, ...rest] = [...group].sort(compareNewestFirst);
+        return rest.filter(o =>
+            Math.abs(Date.parse(o.created_at!) - Date.parse(kept.created_at!)) <= SAME_INSERT_WINDOW_MS);
+    });
+}
+
 /**
  * 같은 상품·채널·판매처·URL인 offer 중 가장 최근에 확인한 1건만 남긴다.
+ * 가격이나 수집 시각이 달라도 지우므로 보호 채널에는 적용하지 않는다.
  * 판매처명을 키에 넣는 이유: "알라딘"과 "알라딘 중고"는 같은 링크를 쓸 수 있다.
  */
 export function findDuplicateOffers(offers: OfferRow[]): OfferRow[] {

@@ -11,6 +11,11 @@ function fakeStore(badCount: number, products: ProductRow[] = []) {
     vendor_name: 'YES24',
     url: i < 1000 ? `https://www.yes24.com/product/goods/${i}` : 'broken',
     base_price: 40000,
+    shipping_fee: 0,
+    shipping_policy: null,
+    is_stock_available: true,
+    badge: null,
+    edition_id: null,
     last_checked: null,
     created_at: null,
   }));

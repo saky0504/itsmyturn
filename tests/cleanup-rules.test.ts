@@ -3,6 +3,7 @@ import {
   checkDeletionLimit,
   excludeProtectedProducts,
   findDuplicateOffers,
+  findExactDuplicateOffers,
   findInvalidUrlOffers,
   findLowPriceOffers,
   isMissingProductData,
@@ -11,16 +12,22 @@ import {
   type OfferRow,
   type ProductRow,
 } from '../scripts/cleanup-rules';
+import { UNREFRESHABLE_CHANNELS } from '../src/lib/offer-freshness';
 
 let seq = 0;
 function offer(overrides: Partial<OfferRow>): OfferRow {
   return {
     id: `offer-${++seq}`,
     product_id: 'p1',
-    channel_id: 'aladin',
-    vendor_name: '알라딘',
+    channel_id: 'yes24',
+    vendor_name: 'YES24',
     url: 'https://www.aladin.co.kr/shop/wproduct.aspx?ItemId=1',
     base_price: 40000,
+    shipping_fee: 0,
+    shipping_policy: null,
+    is_stock_available: true,
+    badge: null,
+    edition_id: null,
     last_checked: '2026-10-01T00:00:00Z',
     created_at: '2026-10-01T00:00:00Z',
     ...overrides,
@@ -77,7 +84,7 @@ describe('findDuplicateOffers', () => {
       offer({}),
       offer({ product_id: 'p2' }),
       offer({ vendor_name: '알라딘 중고' }),
-      offer({ channel_id: 'aladin-api' }),
+      offer({ channel_id: 'mega-book' }),
     ])).toEqual([]);
   });
 
@@ -87,8 +94,28 @@ describe('findDuplicateOffers', () => {
   });
 });
 
+describe('findExactDuplicateOffers', () => {
+  const aladin = (overrides: Partial<OfferRow> = {}) =>
+    offer({ channel_id: 'aladin', vendor_name: '알라딘', created_at: '2026-10-30T02:44:59.100Z', ...overrides });
+
+  it('보호 채널이어도 같은 수집에서 두 번 저장된 동일 행은 1건만 남긴다', () => {
+    expect(findExactDuplicateOffers([aladin(), aladin({ created_at: '2026-10-30T02:45:01Z' }), aladin()])).toHaveLength(2);
+  });
+
+  it.each<[string, Partial<OfferRow>]>([
+    ['가격', { base_price: 39000 }],
+    ['URL', { url: 'https://www.aladin.co.kr/shop/wproduct.aspx?ItemId=2' }],
+    ['판매처', { vendor_name: '알라딘 중고' }],
+    ['상품', { product_id: 'p2' }],
+    ['배송 문구', { shipping_policy: '중고 3건' }],
+    ['5초 넘는 생성 시각', { created_at: '2026-10-30T02:45:10Z' }],
+  ])('%s 이(가) 다르면 유지한다', (_name, difference) => {
+    expect(findExactDuplicateOffers([aladin(), aladin(difference)])).toEqual([]);
+  });
+});
+
 describe('보호 채널', () => {
-  it.each(['naver', 'naver-api', 'bunjang', '처음보는채널', null])('%s offer는 어떤 규칙에도 걸리지 않는다', channel_id => {
+  it.each([...UNREFRESHABLE_CHANNELS, '처음보는채널', null])('%s offer는 삭제 규칙에 걸리지 않는다', channel_id => {
     const rows = [
       offer({ channel_id, url: null, base_price: 1 }),
       offer({ channel_id, base_price: 1 }),

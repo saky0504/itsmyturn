@@ -5,7 +5,8 @@
  *
  *   npx tsx scripts/cleanup.ts                      # dry-run
  *   npx tsx scripts/cleanup.ts --apply              # 실제 삭제
- *   npx tsx scripts/cleanup.ts --apply --max-offers=400 --max-ratio=0.05   # 상한을 한 번만 올림
+ *   npx tsx scripts/cleanup.ts --rules=exactDuplicates     # 일부 규칙만
+ *   npx tsx scripts/cleanup.ts --apply --rules=exactDuplicates --max-offers=400 --max-ratio=0.05   # 상한을 한 번만 올림
  *
  * hourly-sync 등에서 호출할 때는 환경변수 CLEANUP_APPLY=true 일 때만 삭제한다.
  * 삭제 대상이 상한(기본: 전체의 2%, offer 200건, 상품 20건)을 넘으면
@@ -22,6 +23,7 @@ import {
     checkDeletionLimit,
     excludeProtectedProducts,
     findDuplicateOffers,
+    findExactDuplicateOffers,
     findInvalidUrlOffers,
     findLowPriceOffers,
     isMissingProductData,
@@ -105,7 +107,8 @@ function createSupabaseStore(): CleanupStore {
         loadProducts: () => loadAll<ProductRow>(client, 'lp_products', 'id, title, artist, format'),
         loadOffers: () => loadAll<OfferRow>(
             client, 'lp_offers',
-            'id, product_id, channel_id, vendor_name, url, base_price, last_checked, created_at',
+            'id, product_id, channel_id, vendor_name, url, base_price, shipping_fee, shipping_policy, '
+            + 'is_stock_available, badge, edition_id, last_checked, created_at',
         ),
         async loadRatedProductIds(productIds) {
             const rated = new Set<string>();
@@ -153,12 +156,13 @@ const PRODUCT_RULES: Array<[CleanupRule, (product: ProductRow) => boolean]> = [
 
 const OFFER_RULES: Array<[CleanupRule, (offers: OfferRow[]) => OfferRow[]]> = [
     ['badOffers', findLowPriceOffers],
+    ['exactDuplicates', findExactDuplicateOffers],
     ['duplicateOffers', findDuplicateOffers],
     ['invalidUrls', findInvalidUrlOffers],
 ];
 
 /** hourly-sync 가 돌리는 규칙 */
-const DEFAULT_RULES: CleanupRule[] = ['badProducts', 'badOffers', 'duplicateOffers', 'invalidUrls'];
+export const DEFAULT_RULES: CleanupRule[] = ['badProducts', 'badOffers', 'exactDuplicates', 'duplicateOffers', 'invalidUrls'];
 
 /**
  * 모든 규칙의 대상을 먼저 모아 상한을 한 번에 검사한 뒤 삭제한다.
@@ -237,7 +241,7 @@ export async function cleanupBadOffers() {
 
 /** 같은 상품·채널·판매처·URL이 반복된 offer */
 export async function cleanupDuplicateOffers() {
-    await runCleanup({ rules: ['duplicateOffers'] });
+    await runCleanup({ rules: ['exactDuplicates', 'duplicateOffers'] });
 }
 
 /** URL 형식이 깨진 offer */
@@ -264,9 +268,22 @@ function numberArg(name: string, fallback: number): number {
     return value;
 }
 
-async function main() {
+/** --rules=a,b 인자. 모르는 규칙 이름이면 실행을 멈춘다. */
+function rulesArg(fallback: CleanupRule[]): CleanupRule[] {
+    const arg = process.argv.find(a => a.startsWith('--rules='));
+    if (!arg) return fallback;
+    const known = [...PRODUCT_RULES, ...OFFER_RULES].map(([name]) => name);
+    return arg.slice('--rules='.length).split(',').map(name => {
+        const rule = known.find(k => k === name);
+        if (!rule) throw new Error(`알 수 없는 규칙: ${name} (가능: ${known.join(', ')})`);
+        return rule;
+    });
+}
+
+async function main(defaultRules: CleanupRule[]) {
     const maxRatio = numberArg('max-ratio', DEFAULT_OFFER_LIMIT.maxRatio);
     await runCleanup({
+        rules: rulesArg(defaultRules),
         // CLI에서는 플래그만 본다 — 환경변수가 남아 있어도 인자 없이 실행하면 dry-run
         apply: process.argv.includes('--apply'),
         offerLimit: { maxRatio, maxCount: numberArg('max-offers', DEFAULT_OFFER_LIMIT.maxCount) },
@@ -274,9 +291,13 @@ async function main() {
     });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-    main().catch(error => {
+export function runCleanupCli(defaultRules: CleanupRule[]) {
+    main(defaultRules).catch(error => {
         console.error('❌', error instanceof Error ? error.message : error);
         process.exit(1);
     });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+    runCleanupCli(DEFAULT_RULES);
 }
