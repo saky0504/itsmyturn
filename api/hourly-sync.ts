@@ -9,16 +9,14 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { isCronAuthorized } from '../api-lib/cron-auth.js';
 
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
 ) {
   // Vercel Cron에서만 실행되도록 보안 체크
-  const authHeader = request.headers.authorization;
-  const cronSecret = process.env.CRON_SECRET;
-
-  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+  if (!isCronAuthorized(request.headers.authorization)) {
     return response.status(401).json({ error: 'Unauthorized' });
   }
 

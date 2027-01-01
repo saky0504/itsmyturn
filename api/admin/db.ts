@@ -1,22 +1,19 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
+import { getAdminPassword, getAdminTokenError } from '../../api-lib/admin-auth.js';
+import { setAdminCors } from '../../api-lib/admin-http.js';
+import { DISCOGS_RETRY_AFTER_SEC, DiscogsError, fetchDiscogsByEan } from '../../api-lib/discogs-ean.js';
 
 // Vercel Serverless Function Limit: 10s (Hobby)
 // This endpoint performs Admin database operations bypassing RLS using the service role key.
-// It requires the VITE_ADMIN_PASSWORD in the Authorization header.
+// It requires a token issued by /api/admin/auth in the Authorization header.
 
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
 ) {
-  // 1. CORS Headers for browser requests
-  response.setHeader('Access-Control-Allow-Credentials', 'true');
-  response.setHeader('Access-Control-Allow-Origin', '*');
-  response.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  response.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization'
-  );
+  // 1. CORS (허용된 출처만)
+  setAdminCors(request, response);
 
   // Handle preflight OPTIONS request
   if (request.method === 'OPTIONS') {
@@ -30,7 +27,7 @@ export default async function handler(
   }
 
   const token = authHeader.slice(7); // 'Bearer ' 제거
-  const adminPassword = process.env.ADMIN_PASSWORD || process.env.VITE_ADMIN_PASSWORD;
+  const adminPassword = getAdminPassword();
 
   if (!adminPassword) {
     console.error('[Admin DB] ADMIN_PASSWORD 환경변수가 설정되지 않음');
@@ -38,31 +35,9 @@ export default async function handler(
   }
 
   // 토큰 검증
-  const tokenParts = token.split('.');
-  if (tokenParts.length !== 2) {
-    return response.status(401).json({ error: 'Unauthorized: Invalid token format' });
-  }
-
-  try {
-    const payloadStr = Buffer.from(tokenParts[0], 'base64').toString();
-    const encoder = new TextEncoder();
-    const data = encoder.encode(payloadStr + ':' + adminPassword);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const expectedHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-
-    if (tokenParts[1] !== expectedHash) {
-      return response.status(401).json({ error: 'Unauthorized: Invalid token' });
-    }
-
-    // 토큰 만료 검증 (24시간)
-    const parts = payloadStr.split(':');
-    const timestamp = parseInt(parts[1], 10);
-    if (isNaN(timestamp) || Date.now() - timestamp > 24 * 60 * 60 * 1000) {
-      return response.status(401).json({ error: 'Unauthorized: Token expired' });
-    }
-  } catch {
-    return response.status(401).json({ error: 'Unauthorized: Token verification failed' });
+  const tokenError = getAdminTokenError(token, adminPassword);
+  if (tokenError) {
+    return response.status(401).json({ error: `Unauthorized: ${tokenError}` });
   }
 
   // 3. Request Validation
@@ -235,6 +210,11 @@ export default async function handler(
         break;
       }
 
+      // --- Discogs (읽기 전용 조회, 토큰은 서버에만 보관) ---
+      case 'fetchDiscogsByEan':
+        result = { data: await fetchDiscogsByEan(payload.ean), error: null };
+        break;
+
       default:
         return response.status(400).json({ error: `Unknown action: ${action}` });
     }
@@ -247,6 +227,10 @@ export default async function handler(
     return response.status(200).json({ success: true, data: result.data });
 
   } catch (error: unknown) {
+    if (error instanceof DiscogsError) {
+      if (error.status === 429) response.setHeader('Retry-After', String(DISCOGS_RETRY_AFTER_SEC));
+      return response.status(error.status).json({ success: false, error: error.message });
+    }
     const err = error instanceof Error ? error : new Error(String(error));
     console.error('Admin API Error:', err);
     return response.status(500).json({ 

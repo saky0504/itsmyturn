@@ -1,3 +1,4 @@
+import { isCronAuthorized } from '../../api-lib/cron-auth.js';
 
 export default async function handler(req: Request) {
     if (req.method !== 'GET' && req.method !== 'POST') {
@@ -8,8 +9,7 @@ export default async function handler(req: Request) {
     }
 
     // Verify auth header
-    const authHeader = req.headers.get('authorization');
-    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+    if (!isCronAuthorized(req.headers.get('authorization'))) {
         console.error('Unauthorized cron execution attempt');
         return new Response(JSON.stringify({ error: 'Unauthorized' }), {
             status: 401,

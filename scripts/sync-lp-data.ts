@@ -15,6 +15,7 @@
 import { createClient } from '@supabase/supabase-js';
 import * as cheerio from 'cheerio';
 import dotenv from 'dotenv';
+import { dedupeCollectedOffers, isValidUrl, replaceOffers, type OfferStore } from './offer-refresh';
 
 
 // Load .env
@@ -92,96 +93,6 @@ function extractNumber(text: string): number {
 }
 
 // Helper to validate if the found item is the exact LP we're looking for
-/**
- * URL 검증 함수: 잘못된 상품 링크 필터링
- * URL 경로와 쿼리 파라미터를 분석하여 실제 상품 카테고리를 확인
- * 앨범 제목에 키워드가 들어가 있어도 정상 LP는 통과시킴
- * 
- * 예: "The Weight" 앨범의 URL이 /music/lp/the-weight 이면 통과
- *     체중계 상품의 URL이 /health/scale/weight 이면 차단
- * 
- * 특별 처리: 네이버 스마트스토어 URL은 제품 ID만 있어서 URL 검증이 어려움
- *           따라서 제품명 검증에 의존해야 함 (이 함수는 기본 검증만 수행)
- */
-function isValidUrl(url: string): boolean {
-  if (!url) return false;
-
-  try {
-    const urlObj = new URL(url);
-    const lowerPath = urlObj.pathname.toLowerCase();
-    const lowerSearch = urlObj.search.toLowerCase();
-    const lowerHost = urlObj.hostname.toLowerCase();
-
-    // 네이버 스마트스토어 URL 특별 처리
-    // smartstore.naver.com/main/products/숫자 형태는 제품명 검증에 의존
-    if (lowerHost.includes('smartstore.naver.com')) {
-      // 네이버 스마트스토어는 URL만으로는 판단 어려우므로 기본적으로 통과
-      // 제품명 검증(isValidLpMatch)에서 엄격하게 필터링됨
-      // 단, 명시적으로 잘못된 패턴만 차단
-      if (lowerPath.includes('/health/') || lowerPath.includes('/book/') || lowerPath.includes('/clothing/')) {
-        return false;
-      }
-      return true; // 나머지는 제품명 검증에 의존
-    }
-
-    // URL 경로에서 카테고리 확인 (더 정확한 필터링)
-    // 음악/LP 카테고리가 아닌 경우만 차단
-    const musicCategories = ['/music/', '/lp/', '/vinyl/', '/record/', '/album/', '/음악/', '/레코드/', '/앨범/'];
-    const isMusicCategory = musicCategories.some(cat => lowerPath.includes(cat));
-
-    // 책/의류/전자제품 카테고리 명시적 차단
-    const invalidCategories = [
-      '/book/', '/책/', '/novel/', '/소설/',
-      '/clothing/', '/의류/', '/apparel/', '/fashion/',
-      '/electronics/', '/전자/', '/health/', '/건강/',
-      '/scale/', '/체중계/', '/inbody/', '/인바디/',
-      '/poster/', '/포스터/', '/goods/', '/굿즈/',
-      '/cd/', '/compact-disc/', '/cassette/', '/카세트/',
-      '/turntable/', '/턴테이블/', '/needle/', '/stylus/',
-    ];
-
-    // 명시적으로 잘못된 카테고리인 경우 차단
-    const hasInvalidCategory = invalidCategories.some(cat => lowerPath.includes(cat));
-    if (hasInvalidCategory && !isMusicCategory) {
-      // 잘못된 카테고리이고 음악 카테고리가 아니면 차단
-      return false;
-    }
-
-    // 쿼리 파라미터에서 카테고리 확인
-    const categoryParam = urlObj.searchParams.get('category') || urlObj.searchParams.get('cat') || urlObj.searchParams.get('c');
-    if (categoryParam) {
-      const lowerCategory = categoryParam.toLowerCase();
-      const invalidCategoryParams = ['book', '책', 'clothing', '의류', 'electronics', '전자', 'health', '건강', 'scale', '체중계'];
-      if (invalidCategoryParams.some(cat => lowerCategory.includes(cat))) {
-        return false;
-      }
-    }
-
-    // URL에 명시적으로 잘못된 상품 타입이 포함된 경우만 차단
-    // 예: /product/scale/, /item/체중계/ 등
-    const explicitInvalidPatterns = [
-      '/product/scale', '/item/scale', '/goods/scale',
-      '/product/체중계', '/item/체중계', '/goods/체중계',
-      '/product/poster', '/item/poster', '/goods/poster',
-      '/product/포스터', '/item/포스터', '/goods/포스터',
-      '/product/cd/', '/item/cd/', '/goods/cd/',
-    ];
-
-    if (explicitInvalidPatterns.some(pattern => lowerPath.includes(pattern))) {
-      return false;
-    }
-
-    // 기본적으로 통과 (제목에 키워드가 있어도 URL 경로가 정상이면 OK)
-    // 예: "The Weight" 앨범의 URL이 /music/lp/the-weight 이면 통과
-    return true;
-
-  } catch (error) {
-    // URL 파싱 실패 시 기본적으로 통과 (너무 엄격하게 차단하지 않음)
-    console.warn(`[URL 검증] URL 파싱 실패: ${url}`, error);
-    return true;
-  }
-}
-
 /**
  * LP 매칭 검증 함수 (강화된 버전)
  * 95% 이상의 정확한 매칭만 허용하여 부정확한 데이터 수집을 차단
@@ -1120,34 +1031,7 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
     }
   }
 
-  // Deduplicate offers based on URL to prevent redundancy
-  // Enhanced Deduplication: Filter out offers with identical URLs (normalized)
-  const normalizeUrl = (url: string): string => {
-    try {
-      const urlObj = new URL(url);
-      // 프로토콜, 호스트, 경로만 비교 (쿼리 파라미터 제거)
-      return `${urlObj.protocol}//${urlObj.host}${urlObj.pathname}`.toLowerCase();
-    } catch {
-      return url.trim().toLowerCase();
-    }
-  };
-
-  const seenUrls = new Set<string>();
-  const uniqueOffers: VendorOffer[] = [];
-
-  for (const offer of offers) {
-    if (!offer.url) continue;
-    const normalizedUrl = normalizeUrl(offer.url);
-
-    // Check if we already have this URL for this product
-    if (seenUrls.has(normalizedUrl)) {
-      console.log(`[가격 수집] 중복 URL 스킵: ${offer.url.substring(0, 60)}...`);
-      continue;
-    }
-
-    seenUrls.add(normalizedUrl);
-    uniqueOffers.push(offer);
-  }
+  const uniqueOffers = dedupeCollectedOffers(offers);
 
   const skippedCount = offers.length - uniqueOffers.length;
   if (skippedCount > 0) {
@@ -1158,6 +1042,44 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
   return uniqueOffers;
 }
 
+function offerStore(client: NonNullable<typeof supabase>): OfferStore<VendorOffer> {
+  return {
+    async findOfferIds(productId, channelId, vendorName) {
+      const { data, error } = await client
+        .from('lp_offers')
+        .select('id')
+        .eq('product_id', productId)
+        .eq('channel_id', channelId)
+        .eq('vendor_name', vendorName);
+      if (error) throw error;
+      return data.map(row => row.id as string);
+    },
+    async insertOffers(productId, offers) {
+      const { error } = await client.from('lp_offers').insert(offers.map(offer => ({
+        product_id: productId,
+        vendor_name: offer.vendorName,
+        channel_id: offer.channelId,
+        price: offer.basePrice, // Essential: Maps to 'price' (NOT NULL)
+        base_price: offer.basePrice, // Optional: Maps to 'base_price'
+        currency: 'KRW',
+        shipping_fee: offer.shippingFee,
+        shipping_policy: offer.shippingPolicy,
+        url: offer.url,
+        // affiliate_url logic would go here if needed, for now using pure URL
+        affiliate_url: null,
+        is_stock_available: offer.inStock,
+        last_checked: new Date().toISOString(),
+        badge: null,
+      })));
+      if (error) throw error;
+    },
+    async deleteOffers(ids) {
+      const { error } = await client.from('lp_offers').delete().in('id', ids);
+      if (error) throw error;
+    },
+  };
+}
+
 /**
  * 제품의 가격 정보 업데이트
  * 중복 방지: URL 기반으로 중복 체크 후 삽입
@@ -1165,36 +1087,10 @@ export async function collectPricesForProduct(identifier: ProductIdentifier): Pr
 async function updateProductOffers(productId: string, offers: VendorOffer[]) {
   if (!supabase) return;
 
-  // URL 정규화 함수 (쿼리 파라미터 제거하여 비교)
-  const normalizeUrl = (url: string): string => {
-    try {
-      const urlObj = new URL(url);
-      // 프로토콜, 호스트, 경로만 비교 (쿼리 파라미터 제거)
-      return `${urlObj.protocol}//${urlObj.host}${urlObj.pathname}`.toLowerCase();
-    } catch {
-      return url.trim().toLowerCase();
-    }
-  };
-
   // 중복 제거: 이번 배치 안에서만 URL 중복을 걸러낸다.
-  // 기존 DB URL과 대조하면, 아래 삭제-재삽입 과정에서 변화 없는 offer가
-  // "중복"으로 스킵된 뒤 삭제까지 되어 영구 유실된다.
-  const uniqueOffers: VendorOffer[] = [];
-  const seenNormalizedUrls = new Set<string>();
-
-  for (const offer of offers) {
-    if (!offer.url) continue;
-
-    const normalizedUrl = normalizeUrl(offer.url);
-
-    if (seenNormalizedUrls.has(normalizedUrl)) {
-      console.log(`[중복 방지] 스킵: ${offer.url.substring(0, 60)}...`);
-      continue;
-    }
-
-    seenNormalizedUrls.add(normalizedUrl);
-    uniqueOffers.push(offer);
-  }
+  // 기존 DB URL과 대조하면, 변화 없는 offer가 "중복"으로 스킵된 뒤
+  // 교체 과정에서 삭제까지 되어 영구 유실된다.
+  const uniqueOffers = dedupeCollectedOffers(offers);
 
   // URL 검증: 잘못된 링크 필터링
   const validOffers = uniqueOffers.filter(offer => {
@@ -1205,61 +1101,18 @@ async function updateProductOffers(productId: string, offers: VendorOffer[]) {
     return true;
   });
 
-  // 이번 실행에서 실제로 결과를 얻은 채널만 삭제 후 재삽입한다.
-  // 벤더 API가 죽어 0건을 반환해도 그 채널의 기존 데이터는 보존된다.
-  // (네이버 쇼핑 검색 API는 2026-07-31 종료되어 재수집 불가 — 유실 시 복구 출처 없음)
-  const refreshedChannels = [...new Set(validOffers.map(o => o.channelId).filter(Boolean))];
-
-  if (refreshedChannels.length > 0) {
-    const { error: deleteError } = await supabase
-      .from('lp_offers')
-      .delete()
-      .eq('product_id', productId)
-      .in('channel_id', refreshedChannels);
-
-    if (deleteError) {
-      console.error(`[DB Error] Failed to clear offers for ${productId}:`, deleteError);
+  // 이번 실행에서 실제로 결과를 얻은 판매처만 교체한다.
+  // 벤더 API가 죽어 0건을 반환해도 그 판매처의 기존 데이터는 보존된다.
+  if (validOffers.length > 0) {
+    try {
+      await replaceOffers(offerStore(supabase), productId, validOffers);
+      console.log(`[DB Success] ${productId}: offer ${validOffers.length}건 저장 (${offers.length - validOffers.length}건 중복/잘못된 링크 제외)`);
+    } catch (error) {
+      console.error(`[DB Error] ${productId} offer 교체 실패:`, error);
       return;
     }
   } else {
     console.log(`[DB Info] 수집 결과 0건 — ${productId}의 기존 offer를 그대로 보존합니다.`);
-  }
-
-  // 고유하고 유효한 offers만 삽입
-  if (validOffers.length > 0) {
-    const offersToInsert = validOffers.map(offer => ({
-      product_id: productId,
-      vendor_name: offer.vendorName,
-      channel_id: offer.channelId,
-      price: offer.basePrice, // Essential: Maps to 'price' (NOT NULL)
-      base_price: offer.basePrice, // Optional: Maps to 'base_price'
-      currency: 'KRW',
-      shipping_fee: offer.shippingFee,
-      shipping_policy: offer.shippingPolicy,
-      url: offer.url,
-      // affiliate_url logic would go here if needed, for now using pure URL
-      affiliate_url: null,
-      is_stock_available: offer.inStock,
-      last_checked: new Date().toISOString(),
-      badge: null,
-    }));
-
-    const { error: insertError } = await supabase
-      .from('lp_offers')
-      .insert(offersToInsert);
-
-    if (insertError) {
-      console.error(`[DB Error] Failed to insert offers for ${productId}:`, insertError);
-    } else {
-      const skippedCount = offers.length - validOffers.length;
-      if (skippedCount > 0) {
-        console.log(`[DB Success] Inserted ${validOffers.length} offers for ${productId} (${skippedCount}개 중복/잘못된 링크 제거됨)`);
-      } else {
-        console.log(`[DB Success] Inserted ${validOffers.length} offers for ${productId}`);
-      }
-    }
-  } else {
-    console.log(`[DB Info] No offers to insert for ${productId} (모두 중복 또는 잘못된 링크)`);
   }
 
   // 제품의 last_synced_at 업데이트
@@ -1344,9 +1197,9 @@ export async function syncAllProducts() {
           await updateProductOffers(product.id, offers);
           console.log(`✅ Updated ${offers.length} offers for product ${product.id} (${product.title || 'Unknown'}) - 기존: ${existingOffersCount}개`);
         } else {
-          // offers가 없어도 업데이트 (재고 없음 상태 반영)
+          // 결과가 없어도 last_synced_at은 갱신한다 (기존 offer는 유지)
           await updateProductOffers(product.id, []);
-          console.log(`⚠️  No offers found for product ${product.id} (${product.title || 'Unknown'}) - 기존 offers 제거됨`);
+          console.log(`⚠️  No offers found for product ${product.id} (${product.title || 'Unknown'}) - 기존 offer 유지`);
         }
 
         // API rate limit 고려하여 딜레이 추가

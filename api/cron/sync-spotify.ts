@@ -1,6 +1,11 @@
 import { upsertProductMetadataSafe, delay } from '../../api-lib/db-ingest';
+import { isCronAuthorized } from '../../api-lib/cron-auth.js';
 
 export async function GET(request: Request) {
+    if (!isCronAuthorized(request.headers.get('authorization'))) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    }
+
     try {
         const CLIENT_ID = process.env.VITE_SPOTIFY_CLIENT_ID || process.env.SPOTIFY_CLIENT_ID;
         const CLIENT_SECRET = process.env.VITE_SPOTIFY_CLIENT_SECRET || process.env.SPOTIFY_CLIENT_SECRET;
