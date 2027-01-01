@@ -1,5 +1,7 @@
 # iOS 앱 빌드·출시 설정
 
+> Mac 에서 Archive·업로드하는 순서: [IOS_ARCHIVE_RUNBOOK.md](./IOS_ARCHIVE_RUNBOOK.md)
+
 `ios/` 는 Capacitor 8 템플릿(CocoaPods, UIScene 방식)으로 만든 프로젝트다. 웹 빌드 결과(`dist`)를 앱 안에 담아 실행한다.
 
 ## 1. Mac 에서 빌드
