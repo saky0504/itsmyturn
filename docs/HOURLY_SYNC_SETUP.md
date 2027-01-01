@@ -42,12 +42,12 @@ SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
 DISCOGS_TOKEN=your_discogs_token
 DISCOGS_CONSUMER_KEY=your_consumer_key (선택사항)
 DISCOGS_CONSUMER_SECRET=your_consumer_secret (선택사항)
-CRON_SECRET=your_secret_key (선택사항, 보안 강화용)
+CRON_SECRET=your_secret_key (필수)
 ```
 
 **보안:**
-- `CRON_SECRET`을 설정하면 인증이 필요합니다
-- Vercel Cron은 자동으로 `Authorization: Bearer {CRON_SECRET}` 헤더를 추가합니다
+- `CRON_SECRET`이 없으면 `/api/cron/*`, `/api/hourly-sync` 는 모든 요청을 401로 거부합니다
+- Vercel Cron은 `CRON_SECRET`이 설정돼 있을 때만 `Authorization: Bearer {CRON_SECRET}` 헤더를 보냅니다
 
 #### 방법 2: GitHub Actions
 

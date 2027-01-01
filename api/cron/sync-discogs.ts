@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { isCronAuthorized } from '../../api-lib/cron-auth.js';
 
 const supabase = createClient(
     process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL!,
@@ -26,8 +27,7 @@ function detectTracklistLanguage(tracks: { title: string }[]): 'ko' | 'en' | 'ot
 }
 
 export async function GET(request: Request) {
-    const authHeader = request.headers.get('authorization');
-    if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+    if (!isCronAuthorized(request.headers.get('authorization'))) {
         return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
     }
 

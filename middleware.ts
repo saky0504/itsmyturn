@@ -1,4 +1,6 @@
-import { next, rewrite } from '@vercel/edge';
+import { next } from '@vercel/edge';
+import { isCurrentPrice } from './src/lib/offer-freshness';
+import { isOverseasChannel } from './src/lib/offer-region';
 
 export const config = {
   matcher: ['/market/lp/:id*'],
@@ -14,8 +16,15 @@ interface ProductMeta {
   title: string;
   artist: string | null;
   cover: string | null;
+  /** 현재가로 볼 수 있는(isCurrentPrice) 국내 offer 중 최저가와 그 개수 */
   lowestPrice: number | null;
   offerCount: number;
+  /**
+   * lowestPrice가 없는 이유를 구분한다.
+   * none: 판매처 없음 / outdated: 국내 판매처는 있으나 가격이 오래됨
+   * overseas: 해외 판매처만 있음 / unknown: 조회 실패
+   */
+  offerState: 'current' | 'outdated' | 'overseas' | 'none' | 'unknown';
   releaseDate: string | null;
   label: string | null;
   genres: string[];
@@ -37,7 +46,18 @@ function formatKrw(value: number): string {
   return new Intl.NumberFormat('ko-KR').format(value) + '원';
 }
 
-async function fetchProduct(id: string): Promise<ProductMeta | null> {
+/**
+ * not-found: 조회에 성공했고 그 상품이 없다 → 410
+ * error: 키 누락·DB 장애 등으로 존재 여부를 모른다 → 절대 410을 주면 안 된다
+ */
+export type ProductLookup =
+  | { status: 'found'; product: ProductMeta }
+  | { status: 'not-found' }
+  | { status: 'error'; reason: string };
+
+const LOOKUP_TIMEOUT_MS = 5000;
+
+export async function fetchProduct(id: string): Promise<ProductLookup> {
   const supabaseUrl = (
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
@@ -50,20 +70,28 @@ async function fetchProduct(id: string): Promise<ProductMeta | null> {
     ''
   ).trim();
 
-  if (!supabaseUrl || !supabaseKey) return null;
+  if (!supabaseUrl || !supabaseKey) return { status: 'error', reason: 'missing Supabase env' };
+
+  const query = (path: string) =>
+    fetch(`${supabaseUrl}/rest/v1/${path}`, {
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
 
   try {
-    const productRes = await fetch(
-      `${supabaseUrl}/rest/v1/lp_products?id=eq.${encodeURIComponent(id)}&select=id,title,artist,cover,release_date,label,genres,styles,track_list,description`,
-      {
-        headers: {
-          apikey: supabaseKey,
-          Authorization: `Bearer ${supabaseKey}`,
-          Accept: 'application/json',
-        },
-      }
+    const productRes = await query(
+      `lp_products?id=eq.${encodeURIComponent(id)}&select=id,title,artist,cover,release_date,label,genres,styles,track_list,description`
     );
-    if (!productRes.ok) return null;
+    if (!productRes.ok) {
+      const body = (await productRes.json().catch(() => null)) as { code?: string } | null;
+      // 22P02: id가 UUID 형식이 아님 → 그런 상품은 있을 수 없다
+      if (productRes.status === 400 && body?.code === '22P02') return { status: 'not-found' };
+      return { status: 'error', reason: `lp_products HTTP ${productRes.status}` };
+    }
     const products = (await productRes.json()) as Array<{
       id: string;
       title: string;
@@ -77,51 +105,66 @@ async function fetchProduct(id: string): Promise<ProductMeta | null> {
       description: string | null;
     }>;
     const product = products[0];
-    if (!product) return null;
+    if (!product) {
+      // RLS 변경이나 엉뚱한 DB 연결도 "성공 + 0행"으로 보인다.
+      // 테이블에서 다른 상품이 읽힐 때만 정말 없는 것으로 판단한다.
+      const probeRes = await query('lp_products?select=id&limit=1');
+      const probe = probeRes.ok ? ((await probeRes.json()) as unknown[]) : [];
+      return probe.length > 0
+        ? { status: 'not-found' }
+        : { status: 'error', reason: 'lp_products unreadable or empty' };
+    }
 
-    const offersRes = await fetch(
-      `${supabaseUrl}/rest/v1/lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available`,
-      {
-        headers: {
-          apikey: supabaseKey,
-          Authorization: `Bearer ${supabaseKey}`,
-          Accept: 'application/json',
-        },
-      }
-    );
+    const offersRes = await query(
+      `lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available,channel_id,last_checked`
+    ).catch(() => null);
     let lowestPrice: number | null = null;
     let offerCount = 0;
-    if (offersRes.ok) {
+    let offerState: ProductMeta['offerState'] = 'unknown';
+    if (offersRes?.ok) {
       const offers = (await offersRes.json()) as Array<{
         base_price: number | null;
         shipping_fee: number | null;
         is_stock_available: boolean | null;
+        channel_id: string | null;
+        last_checked: string | null;
       }>;
       const available = offers.filter((o) => o.is_stock_available !== false && o.base_price);
-      offerCount = available.length;
-      if (available.length > 0) {
+      const domestic = available.filter((o) => !isOverseasChannel(o.channel_id));
+      const current = domestic.filter((o) => isCurrentPrice(o));
+      offerCount = current.length;
+      offerState =
+        current.length > 0 ? 'current'
+        : domestic.length > 0 ? 'outdated'
+        : available.length > 0 ? 'overseas'
+        : 'none';
+      if (current.length > 0) {
         lowestPrice = Math.min(
-          ...available.map((o) => (o.base_price || 0) + (o.shipping_fee || 0))
+          ...current.map((o) => (o.base_price || 0) + (o.shipping_fee || 0))
         );
       }
     }
 
     return {
-      id: product.id,
-      title: product.title,
-      artist: product.artist,
-      cover: product.cover,
-      lowestPrice,
-      offerCount,
-      releaseDate: product.release_date,
-      label: product.label,
-      genres: product.genres || [],
-      styles: product.styles || [],
-      trackList: product.track_list || [],
-      description: product.description,
+      status: 'found',
+      product: {
+        id: product.id,
+        title: product.title,
+        artist: product.artist,
+        cover: product.cover,
+        lowestPrice,
+        offerCount,
+        offerState,
+        releaseDate: product.release_date,
+        label: product.label,
+        genres: product.genres || [],
+        styles: product.styles || [],
+        trackList: product.track_list || [],
+        description: product.description,
+      },
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return { status: 'error', reason: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -152,7 +195,13 @@ function buildBodyContent(product: ProductMeta, url: string): string {
 
   const priceHtml = product.lowestPrice
     ? `<p><strong>최저가: ${formatKrw(product.lowestPrice)}</strong> · ${product.offerCount}개 판매처 비교</p>`
-    : '<p>현재 등록된 판매처가 없습니다.</p>';
+    : {
+        current: '',
+        outdated: '<p>최근 확인된 가격이 없습니다. 판매처에서 현재 가격을 확인해 주세요.</p>',
+        overseas: '<p>현재 확인된 국내 판매 가격이 없습니다. 해외 구매 정보는 상품 화면에서 확인해 주세요.</p>',
+        none: '<p>현재 등록된 판매처가 없습니다.</p>',
+        unknown: '',
+      }[product.offerState];
 
   const coverHtml = product.cover
     ? `<img src="${escapeHtml(product.cover)}" alt="${escapeHtml(fullTitle)} 앨범 커버" width="400" height="400" />`
@@ -266,11 +315,30 @@ export default async function middleware(request: Request) {
   const match = url.pathname.match(/^\/market\/lp\/([^/?#]+)/);
   if (!match) return next();
 
-  const productId = decodeURIComponent(match[1]);
-  const product = await fetchProduct(productId);
+  let productId = match[1];
+  try {
+    productId = decodeURIComponent(productId);
+  } catch {
+    // 깨진 퍼센트 인코딩 — 원문 그대로 조회한다
+  }
+  const lookup = await fetchProduct(productId);
 
-  // 삭제됐거나 존재하지 않는 LP → 봇에게 410 Gone (영구 삭제 신호로 색인 제거)
-  if (!product) {
+  // 존재 여부를 모름 → 캐시 없는 503. 봇은 색인을 유지한 채 나중에 다시 온다.
+  if (lookup.status === 'error') {
+    console.error(`[middleware] 상품 조회 실패 (${productId}): ${lookup.reason}`);
+    return new Response('Service Unavailable', {
+      status: 503,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Retry-After': '600',
+        'x-og-injected': 'error',
+      },
+    });
+  }
+
+  // 조회에 성공했고 정말 없는 LP → 봇에게 410 Gone (영구 삭제 신호로 색인 제거)
+  if (lookup.status === 'not-found') {
     return new Response(buildNotFoundHtml(url.toString()), {
       status: 410,
       headers: {
@@ -280,6 +348,8 @@ export default async function middleware(request: Request) {
       },
     });
   }
+
+  const { product } = lookup;
 
   const htmlRes = await fetch(new URL('/index.html', url.origin), {
     headers: { 'x-middleware-request': '1' },
@@ -317,7 +387,9 @@ export default async function middleware(request: Request) {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
+      'Cache-Control': product.offerState === 'unknown'
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600',
       'x-og-injected': '1',
     },
   });

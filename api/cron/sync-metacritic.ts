@@ -1,9 +1,14 @@
 import * as cheerio from 'cheerio';
 import { upsertProductMetadataSafe, delay } from '../../api-lib/db-ingest';
+import { isCronAuthorized } from '../../api-lib/cron-auth.js';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export async function GET(request: Request) {
+    if (!isCronAuthorized(request.headers.get('authorization'))) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    }
+
     try {
         console.log('[Cron - Metacritic] Starting Upcoming Releases sync...');
 
