@@ -1,4 +1,6 @@
 import { ImageResponse } from '@vercel/og';
+import { isCurrentPrice } from '../../../src/lib/offer-freshness';
+import { isOverseasChannel } from '../../../src/lib/offer-region';
 
 export const config = {
   runtime: 'edge',
@@ -64,7 +66,7 @@ export async function fetchProduct(id: string): Promise<ProductLookup> {
     let lowestPrice: number | null = null;
     let offerCount = 0;
     const offersRes = await fetch(
-      `${supabaseUrl}/rest/v1/lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available`,
+      `${supabaseUrl}/rest/v1/lp_offers?product_id=eq.${encodeURIComponent(id)}&select=base_price,shipping_fee,is_stock_available,channel_id,last_checked`,
       {
         headers: {
           apikey: supabaseKey,
@@ -78,8 +80,17 @@ export async function fetchProduct(id: string): Promise<ProductLookup> {
         base_price: number | null;
         shipping_fee: number | null;
         is_stock_available: boolean | null;
+        channel_id: string | null;
+        last_checked: string | null;
       }>;
-      const available = offers.filter((o) => o.is_stock_available !== false && o.base_price);
+      // 검색엔진용 본문(middleware)과 같은 규칙: 국내 판매처의 현재가만
+      const available = offers.filter(
+        (o) =>
+          o.is_stock_available !== false &&
+          o.base_price &&
+          !isOverseasChannel(o.channel_id) &&
+          isCurrentPrice(o)
+      );
       offerCount = available.length;
       if (available.length > 0) {
         lowestPrice = Math.min(

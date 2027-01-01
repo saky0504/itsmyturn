@@ -150,6 +150,28 @@ describe('middleware 최저가', () => {
     expect(html).not.toContain('30,000원');
   });
 
+  it('Discogs만 있는 상품은 가격 없이, 국내 가격이 없다고 알린다', async () => {
+    const html = await page([offerRow(30000, 'discogs')]);
+    expect(html).toContain('현재 확인된 국내 판매 가격이 없습니다');
+    expect(html).not.toContain('현재 등록된 판매처가 없습니다');
+    expect(html).not.toContain('AggregateOffer');
+    expect(html).not.toContain('30,000원');
+  });
+
+  it('Discogs가 더 싸도 국내 최저가와 국내 판매처 수만 쓴다', async () => {
+    const html = await page([offerRow(30000, 'discogs'), offerRow(45000, 'yes24')]);
+    expect(html).toContain('"lowPrice":45000');
+    expect(html).toContain('"offerCount":1');
+    expect(html).not.toContain('30,000원');
+  });
+
+  it('국내 가격이 오래됐으면 Discogs가 최신이어도 가격을 넣지 않는다', async () => {
+    const html = await page([offerRow(30000, 'discogs'), offerRow(45000, 'yes24', daysAgo(60))]);
+    expect(html).toContain('최근 확인된 가격이 없습니다');
+    expect(html).not.toContain('AggregateOffer');
+    expect(html).not.toMatch(/30,000원|45,000원/);
+  });
+
   it('offer가 아예 없으면 판매처 없음', async () => {
     expect(await page([])).toContain('현재 등록된 판매처가 없습니다');
   });
@@ -191,6 +213,15 @@ describe('sitemap', () => {
 });
 
 describe('OG 이미지 상품 조회', () => {
+  it.each<[string, unknown[], number | null, number]>([
+    ['Discogs만', [offerRow(30000, 'discogs')], null, 0],
+    ['국내+더 싼 Discogs', [offerRow(30000, 'discogs'), offerRow(45000, 'yes24')], 45000, 1],
+    ['오래된 국내+Discogs', [offerRow(30000, 'discogs'), offerRow(45000, 'yes24', daysAgo(60))], null, 0],
+  ])('%s: 국내 현재가만 이미지에 넣는다', async (_name, offers, lowestPrice, offerCount) => {
+    mockFetch({ offers: () => json(offers) });
+    expect((await fetchOgProduct(ID)).product).toMatchObject({ lowestPrice, offerCount });
+  });
+
   it('없는 상품과 조회 실패를 구분한다', async () => {
     mockFetch({ product: () => json([]) });
     expect(await fetchOgProduct(ID)).toEqual({ product: null, failed: false });

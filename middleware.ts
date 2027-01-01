@@ -1,5 +1,6 @@
 import { next } from '@vercel/edge';
 import { isCurrentPrice } from './src/lib/offer-freshness';
+import { isOverseasChannel } from './src/lib/offer-region';
 
 export const config = {
   matcher: ['/market/lp/:id*'],
@@ -15,14 +16,15 @@ interface ProductMeta {
   title: string;
   artist: string | null;
   cover: string | null;
-  /** 현재가로 볼 수 있는 offer(isCurrentPrice) 중 최저가와 그 개수 */
+  /** 현재가로 볼 수 있는(isCurrentPrice) 국내 offer 중 최저가와 그 개수 */
   lowestPrice: number | null;
   offerCount: number;
   /**
    * lowestPrice가 없는 이유를 구분한다.
-   * none: 판매처 없음 / outdated: 판매처는 있으나 가격이 오래됨 / unknown: 조회 실패
+   * none: 판매처 없음 / outdated: 국내 판매처는 있으나 가격이 오래됨
+   * overseas: 해외 판매처만 있음 / unknown: 조회 실패
    */
-  offerState: 'current' | 'outdated' | 'none' | 'unknown';
+  offerState: 'current' | 'outdated' | 'overseas' | 'none' | 'unknown';
   releaseDate: string | null;
   label: string | null;
   genres: string[];
@@ -128,9 +130,14 @@ export async function fetchProduct(id: string): Promise<ProductLookup> {
         last_checked: string | null;
       }>;
       const available = offers.filter((o) => o.is_stock_available !== false && o.base_price);
-      const current = available.filter((o) => isCurrentPrice(o));
+      const domestic = available.filter((o) => !isOverseasChannel(o.channel_id));
+      const current = domestic.filter((o) => isCurrentPrice(o));
       offerCount = current.length;
-      offerState = current.length > 0 ? 'current' : available.length > 0 ? 'outdated' : 'none';
+      offerState =
+        current.length > 0 ? 'current'
+        : domestic.length > 0 ? 'outdated'
+        : available.length > 0 ? 'overseas'
+        : 'none';
       if (current.length > 0) {
         lowestPrice = Math.min(
           ...current.map((o) => (o.base_price || 0) + (o.shipping_fee || 0))
@@ -191,6 +198,7 @@ function buildBodyContent(product: ProductMeta, url: string): string {
     : {
         current: '',
         outdated: '<p>최근 확인된 가격이 없습니다. 판매처에서 현재 가격을 확인해 주세요.</p>',
+        overseas: '<p>현재 확인된 국내 판매 가격이 없습니다. 해외 구매 정보는 상품 화면에서 확인해 주세요.</p>',
         none: '<p>현재 등록된 판매처가 없습니다.</p>',
         unknown: '',
       }[product.offerState];
