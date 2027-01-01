@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Trash2, RefreshCw, AlertTriangle, CheckCircle, LogOut, Music2, Heart } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { supabase, type Comment } from './lib/supabase';
+import { fetchAdminApi } from './lib/adminApi';
 import { toast, Toaster } from 'sonner';
 import { LpMarketAdmin } from '../components/admin/LpMarketAdmin';
 import { RatingsAdmin } from '../components/admin/RatingsAdmin';
@@ -16,36 +17,6 @@ export function AdminApp() {
   const [stats, setStats] = useState({ total: 0, today: 0, totalLikes: 0 });
   const [filterTrack, setFilterTrack] = useState('');
   const [activeView, setActiveView] = useState<'board' | 'market' | 'ratings' | 'members'>('board');
-
-// 관리자 API 호출 헬퍼 — 서버에서 발급받은 토큰을 사용
-const fetchAdminApi = async (action: string, payload: any) => {
-  const token = sessionStorage.getItem('admin_token');
-  if (!token) {
-    throw new Error('Not authenticated');
-  }
-
-  const res = await fetch('/api/admin/db', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`
-    },
-    body: JSON.stringify({ action, payload })
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => null);
-    // 토큰 만료 시 자동 로그아웃
-    if (res.status === 401) {
-      sessionStorage.removeItem('admin_auth');
-      sessionStorage.removeItem('admin_token');
-      window.location.reload();
-    }
-    throw new Error(errorData?.error || `API Error: ${res.status}`);
-  }
-  
-  return res.json();
-};
 
   // Check if already authenticated (토큰이 유효한지도 확인)
   useEffect(() => {
@@ -66,19 +37,6 @@ const fetchAdminApi = async (action: string, payload: any) => {
       });
 
       if (!res.ok) {
-        if (res.status === 404) {
-          // 로컬 개발 환경: API 없으면 클라이언트 비밀번호 비교
-          const localPassword = import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
-          if (password === localPassword) {
-            setIsAuthenticated(true);
-            sessionStorage.setItem('admin_auth', 'true');
-            toast.success('로컬 인증 성공');
-            fetchComments();
-          } else {
-            toast.error('비밀번호가 틀렸습니다');
-          }
-          return;
-        }
         const data = await res.json().catch(() => null);
         toast.error(data?.error || 'Authentication failed');
         return;
@@ -91,16 +49,7 @@ const fetchAdminApi = async (action: string, payload: any) => {
       toast.success('Authenticated successfully');
       fetchComments();
     } catch {
-      // 로컬 개발 환경: API 없으면 클라이언트 비밀번호 비교
-      const localPassword = import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
-      if (password === localPassword) {
-        setIsAuthenticated(true);
-        sessionStorage.setItem('admin_auth', 'true');
-        toast.success('로컬 인증 성공');
-        fetchComments();
-      } else {
-        toast.error('Endpoint not found');
-      }
+      toast.error('인증 서버에 연결할 수 없습니다');
     }
   };
 

@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { toast } from 'sonner';
 import { createClient } from '@supabase/supabase-js';
 import { X, RefreshCw, Plus, ArrowUp, Combine, Trash2, Download } from 'lucide-react';
+import { AdminApiError, fetchAdminApi } from '../../src/lib/adminApi';
 
 // Admin 전용 Supabase 클라이언트 (읽기 전용, RLS 적용)
 const adminSupabase = createClient(
@@ -11,115 +12,6 @@ const adminSupabase = createClient(
   import.meta.env.VITE_SUPABASE_ANON_KEY,
   { auth: { persistSession: false } }
 );
-
-// 서비스롤 클라이언트 (쓰기 작업 로컬 폴백용)
-const serviceSupabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY,
-  { auth: { persistSession: false } }
-);
-
-// API 없을 때 직접 Supabase로 실행하는 폴백
-async function directAdminAction(action: string, payload: any) {
-  const sb = serviceSupabase;
-  const now = new Date().toISOString();
-
-  switch (action) {
-    case 'insertProduct': {
-      const { data, error } = await sb.from('lp_products').insert(payload.data).select(payload.select || '*').single();
-      if (error) throw error;
-      return { data };
-    }
-    case 'updateProduct': {
-      const { data, error } = await sb.from('lp_products').update(payload.data).eq('id', payload.id).select(payload.select || '*');
-      if (error) throw error;
-      return { data };
-    }
-    case 'deleteProduct': {
-      const { error } = await sb.from('lp_products').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'insertOffer': {
-      const { error } = await sb.from('lp_offers').insert(payload.data);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'updateOffer': {
-      const { error } = await sb.from('lp_offers').update(payload.data).eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteOffer': {
-      const { error } = await sb.from('lp_offers').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteOffersByProductId': {
-      const { error } = await sb.from('lp_offers').delete().eq('product_id', payload.productId);
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'moveOffersToNewProduct': {
-      const { data: newOffers } = await sb.from('lp_offers').select('id, vendor_name').eq('product_id', payload.newProductId);
-      const { data: oldOffers } = await sb.from('lp_offers').select('id, vendor_name').eq('product_id', payload.oldProductId);
-      const existingVendors = new Set((newOffers || []).map((o: any) => o.vendor_name));
-      const toMove: string[] = [], toDel: string[] = [];
-      for (const old of (oldOffers || [])) {
-        if (existingVendors.has(old.vendor_name)) { toDel.push(old.id); }
-        else { toMove.push(old.id); existingVendors.add(old.vendor_name); }
-      }
-      if (toDel.length > 0) await sb.from('lp_offers').delete().in('id', toDel);
-      if (toMove.length > 0) await sb.from('lp_offers').update({ product_id: payload.newProductId, updated_at: now }).in('id', toMove);
-      return { data: null };
-    }
-    case 'saveEditionDiscogs': {
-      if (!payload.discogsId) return { data: null };
-      const { error } = await sb.from('lp_editions').insert({ product_id: payload.productId, discogs_id: payload.discogsId, label: '병합' });
-      if (error?.code === '23505') return { data: null };
-      if (error) throw error;
-      return { data: null };
-    }
-    case 'deleteComment': {
-      const { error } = await sb.from('comments').delete().eq('id', payload.id);
-      if (error) throw error;
-      return { data: null };
-    }
-    default:
-      throw new Error(`Unknown action: ${action}`);
-  }
-}
-
-// 관리자 API 호출 헬퍼 (API 실패 시 직접 Supabase 폴백)
-async function fetchAdminApi(action: string, payload: any) {
-  const token = sessionStorage.getItem('admin_token') || import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
-  try {
-    const res = await fetch('/api/admin/db', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({ action, payload })
-    });
-
-    if (res.ok) return res.json();
-
-    // API 서버 없는 로컬 환경 (500/502/503) → 직접 Supabase 실행
-    if (res.status >= 500) return directAdminAction(action, payload);
-
-    const errorData = await res.json().catch(() => null);
-    throw new Error(errorData?.error || `API Error: ${res.status}`);
-  } catch (err: any) {
-    // 네트워크 연결 실패 (proxy 대상 없음) → 직접 Supabase 실행
-    if (err?.message?.includes('fetch') || err?.name === 'TypeError') {
-      return directAdminAction(action, payload);
-    }
-    throw err;
-  }
-}
-
-const DISCOGS_TOKEN = import.meta.env.VITE_DISCOGS_TOKEN;
 
 // ── 타입 ────────────────────────────────────────
 interface TrackItem {
@@ -188,7 +80,7 @@ const formatCurrency = (v: number) =>
   new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW', maximumFractionDigits: 0 }).format(Math.round(v));
 
 // ── Discogs EAN → 트랙리스트 + 메타데이터 ────────
-async function fetchDiscogsDataByEan(ean: string): Promise<{
+interface DiscogsEanData {
   tracks: TrackItem[];
   title?: string;
   artist?: string;
@@ -198,64 +90,18 @@ async function fetchDiscogsDataByEan(ean: string): Promise<{
   discogsId?: string;
   genres?: string[];
   styles?: string[];
-} | null> {
-  if (!DISCOGS_TOKEN) throw new Error('VITE_DISCOGS_TOKEN이 설정되지 않았습니다.');
-  const cleanEan = ean.replace(/[^0-9]/g, '');
-  if (!cleanEan) throw new Error('유효한 EAN이 아닙니다.');
+}
 
-  // 1) 바코드로 검색
-  const searchRes = await fetch(
-    `https://api.discogs.com/database/search?barcode=${cleanEan}&type=release&per_page=5`,
-    { headers: { 'Authorization': `Discogs token=${DISCOGS_TOKEN}`, 'User-Agent': 'ItsmyturnAdmin/1.0' } }
-  );
-  if (!searchRes.ok) throw new Error(`Discogs 검색 실패: ${searchRes.status}`);
-  const searchData = await searchRes.json();
-
-  if (!searchData.results?.length) {
-    throw new Error(`EAN ${cleanEan}에 해당하는 Discogs 릴리즈를 찾을 수 없습니다.`);
+// Discogs 호출은 토큰이 있는 서버(/api/admin/db)에서 수행. 429 면 30초 대기 후 한 번 재시도.
+async function fetchDiscogsDataByEan(ean: string): Promise<DiscogsEanData> {
+  try {
+    return (await fetchAdminApi('fetchDiscogsByEan', { ean })).data;
+  } catch (err) {
+    if (!(err instanceof AdminApiError) || err.status !== 429) throw err;
+    toast.info('Discogs 호출 한도 초과 — 30초 후 다시 시도합니다.');
+    await new Promise((r) => setTimeout(r, 30_000));
+    return (await fetchAdminApi('fetchDiscogsByEan', { ean })).data;
   }
-
-  // Vinyl 우선, 없으면 첫 번째 결과 사용
-  const result = searchData.results.find((r: any) => r.format?.some((f: string) => f.toLowerCase().includes('vinyl')))
-    || searchData.results[0];
-
-  // 2) 릴리즈 상세 가져오기
-  const releaseRes = await fetch(
-    result.resource_url,
-    { headers: { 'Authorization': `Discogs token=${DISCOGS_TOKEN}`, 'User-Agent': 'ItsmyturnAdmin/1.0' } }
-  );
-  if (!releaseRes.ok) throw new Error(`릴리즈 상세 가져오기 실패: ${releaseRes.status}`);
-  const release = await releaseRes.json();
-
-  // 트랙리스트 변환
-  const tracks: TrackItem[] = (release.tracklist || [])
-    .filter((t: any) => t.type_ !== 'heading')
-    .map((t: any) => ({
-      position: t.position || '',
-      title: t.title || '',
-      duration: t.duration || '',
-    }));
-
-  // 아티스트 추출
-  const artist = release.artists?.map((a: any) => a.name.replace(/\s*\(\d+\)\s*$/, '')).join(', ') || result.title?.split(' - ')[0] || '';
-
-  // 레이블 추출
-  const label = release.labels?.[0]?.name || '';
-
-  // 커버 이미지
-  const cover = release.images?.find((img: any) => img.type === 'primary')?.uri || release.images?.[0]?.uri || result.cover_image || '';
-
-  return {
-    tracks,
-    title: release.title || result.title?.split(' - ').slice(1).join(' - ') || '',
-    artist,
-    label,
-    releaseDate: release.released || release.year?.toString() || '',
-    cover,
-    discogsId: String(release.id),
-    genres: release.genres || [],
-    styles: release.styles || [],
-  };
 }
 
 // ── 스크롤 탑 훅 ──────────────────────────────────
@@ -360,7 +206,6 @@ export function LpMarketAdmin() {
     setIsFetchingDiscogs(true);
     try {
       const result = await fetchDiscogsDataByEan(ean);
-      if (!result) return;
 
       const applyAll = result.tracks.length > 0;
       setDraft((prev) => ({

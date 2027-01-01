@@ -2,21 +2,24 @@ import * as dotenv from 'dotenv';
 import { resolve } from 'path';
 import * as http from 'http';
 
-// Load environment variables from the root .env file
-dotenv.config({ path: resolve(process.cwd(), '.env') });
+// Load environment variables from the root .env.local / .env files
+dotenv.config({ path: [resolve(process.cwd(), '.env.local'), resolve(process.cwd(), '.env')] });
 
 // Since the handler is dynamic, we must use a dynamic import for it to work with Vite/TSX 
 // cleanly or just standard import since it's tsx.
 import searchPricesHandler from '../api/search-prices';
 import adminDbHandler from '../api/admin/db';
+import adminAuthHandler from '../api/admin/auth';
 
 const PORT = parseInt(process.env.API_PORT || '3001', 10);
 
 const server = http.createServer((req, res) => {
-    // CORS setup - allow frontend requests
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    // CORS setup - allow frontend requests (관리자 API 는 핸들러가 허용 출처를 직접 정함)
+    if (!req.url?.startsWith('/api/admin/')) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
 
     if (req.method === 'OPTIONS') {
         res.statusCode = 200;
@@ -25,7 +28,7 @@ const server = http.createServer((req, res) => {
     }
 
     // Route API Requests
-    if ((req.url === '/api/search-prices' || req.url === '/api/admin/db') && req.method === 'POST') {
+    if (['/api/search-prices', '/api/admin/auth', '/api/admin/db'].includes(req.url || '') && req.method === 'POST') {
         let body = '';
 
         req.on('data', chunk => {
@@ -79,6 +82,8 @@ const server = http.createServer((req, res) => {
                     await searchPricesHandler(vercelReq, vercelRes);
                 } else if (req.url === '/api/admin/db') {
                     await adminDbHandler(vercelReq, vercelRes);
+                } else if (req.url === '/api/admin/auth') {
+                    await adminAuthHandler(vercelReq, vercelRes);
                 }
 
             } catch (err) {
