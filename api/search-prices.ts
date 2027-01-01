@@ -12,6 +12,11 @@ import * as cheerio from 'cheerio';
 
 // CORS 헤더는 jsonResponse 함수에서 처리
 
+// 자동화 클라이언트(수집 봇, 헤드리스 브라우저)는 가격 검색을 돌리지 않는다.
+// 상품 페이지를 렌더링하는 봇이 페이지마다 이 함수를 불러 판매처 조회와 DB 쓰기를 유발했다.
+// src/lib/bot-ua.ts 의 AUTOMATED_UA 와 같은 목록 — 바꿀 때 함께 바꾼다.
+const AUTOMATED_UA = /bot\b|bot\/|crawl|spider|externalagent|externalhit|exauser|yeti|daumoa|scrap|headless|lighthouse|prerender|python-requests|curl\/|wget|axios|node-fetch|go-http-client/i;
+
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
@@ -24,6 +29,14 @@ export default async function handler(
   // POST만 허용
   if (request.method !== 'POST') {
     return response.status(405).setHeader('Access-Control-Allow-Origin', '*').json({ error: 'Method not allowed' });
+  }
+
+  const userAgent = String(request.headers['user-agent'] || '');
+  if (!userAgent || AUTOMATED_UA.test(userAgent)) {
+    return response.status(403)
+      .setHeader('Access-Control-Allow-Origin', '*')
+      .setHeader('Cache-Control', 'no-store')
+      .json({ error: 'Automated clients are not allowed' });
   }
 
   // 모든 응답에 CORS 헤더 추가하는 헬퍼
