@@ -208,8 +208,8 @@ async function getAccessToken(): Promise<string | null> {
   }
 }
 
-/** 실패하면 빈 배열. 해외 가격이 없다고 화면이 깨지면 안 된다. */
-export async function searchOverseasOffers(album: { artist: string; title: string }): Promise<OverseasOffer[]> {
+/** 조회에 실패하면 null. 빈 배열은 판매처가 없다는 뜻이다. */
+export async function searchOverseasOffers(album: { artist: string; title: string }): Promise<OverseasOffer[] | null> {
   try {
     const token = await getAccessToken();
     const res = await fetch(CATALOG_ENDPOINT, {
@@ -257,6 +257,6 @@ export async function searchOverseasOffers(album: { artist: string; title: strin
     return toOverseasOffers(variants, rates);
   } catch (err) {
     console.error('[해외 가격] Shopify 조회 실패:', err instanceof Error ? err.message : err);
-    return [];
+    return null;
   }
 }

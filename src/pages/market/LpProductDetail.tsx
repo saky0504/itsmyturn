@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import { useMemo, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link, useParams } from 'react-router-dom';
 import { useIsMobile } from '../../../components/ui/use-mobile';
 import { Helmet } from 'react-helmet-async';
@@ -21,7 +21,6 @@ import {
 } from '../../data/lpMarket';
 import { useSupabaseAlbum } from '../../hooks/useSupabaseAlbum';
 import { useOnDemandPriceSearch } from '../../hooks/useOnDemandPriceSearch';
-import { useOverseasOffers } from '../../hooks/useOverseasOffers';
 import { OverseasOffers } from '../../components/market/OverseasOffers';
 import { StaleOffers } from '../../components/market/StaleOffers';
 import {
@@ -50,9 +49,6 @@ export function LpProductDetail() {
   const { product, isLoading, refetch } = useSupabaseAlbum(productId);
   const { searchPrices, cancel: cancelSearch, isLoading: isSearchingPrice, error: searchError } = useOnDemandPriceSearch();
   const autoSearchedId = useRef<string | null>(null); // 자동 검색 중복 방지
-
-  const [overseasRefreshKey] = useState(0);
-  const overseasResult = useOverseasOffers(product?.artist, product?.title, overseasRefreshKey);
 
   // 국내 판매처 전체를 한 번의 호출로 조회한다. 병렬 조회와 마감 시간은 서버가 맡는다.
   const refreshPrices = useCallback(async (forceRefresh: boolean) => {
@@ -468,12 +464,15 @@ export function LpProductDetail() {
           <StaleOffers offers={staleOffers} />
         </section>
 
-        <OverseasOffers
-          offers={overseasResult.offers}
-          discogsOffers={overseasOffers}
-          isLoading={overseasResult.isLoading}
-          checkedAt={overseasResult.checkedAt}
-        />
+        {product.artist && (
+          <OverseasOffers
+            key={product.id}
+            artist={product.artist}
+            title={product.title}
+            discogsId={product.discogsId}
+            storedDiscogsOffers={overseasOffers}
+          />
+        )}
 
         {/* 댓글 섹션 */}
         <LpComments

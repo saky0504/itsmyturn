@@ -67,14 +67,24 @@ export default async function handler(
 
   // 해외 가격(Shopify)은 약관상 저장할 수 없다. Supabase 클라이언트를 만들기 전에 끝내서 저장 경로에 닿지 않게 한다.
   if (request.body?.mode === 'overseas') {
-    const { artist, title } = request.body;
+    const { artist, title, discogsId } = request.body;
     const isValid = (value: unknown): value is string =>
       typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
     if (!isValid(artist) || !isValid(title)) {
       return jsonResponse(400, { error: 'artist 와 title 이 필요합니다.' });
     }
     response.setHeader('Cache-Control', 'no-store');
-    return jsonResponse(200, { offers: await searchOverseasOffers({ artist, title }) });
+    // 화면에 보여줄 Discogs 가격이 없을 때만 discogsId 가 온다. 호출을 늘리지 않게 여기서 같이 조회하고 저장은 하지 않는다.
+    const discogsVendors = /^\d{1,10}$/.test(String(discogsId ?? '')) ? ['discogs'] : [];
+    const [offers, discogs] = await Promise.all([
+      searchOverseasOffers({ artist, title }),
+      searchVendors({ artist, title, discogsId: String(discogsId) }, discogsVendors, SEARCH_DEADLINE_MS),
+    ]);
+    return jsonResponse(200, {
+      offers: offers ?? [],
+      discogsOffers: discogs.offers,
+      failed: offers === null || discogs.failedVendors.length > 0,
+    });
   }
 
   try {
