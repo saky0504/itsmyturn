@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { isAutomatedBrowser } from '../lib/bot-ua';
 
 export interface PriceOffer {
   vendorName: string;
@@ -52,6 +53,9 @@ export const useOnDemandPriceSearch = (): UseOnDemandPriceSearchResult => {
     forceRefresh?: boolean;
     vendor?: string;
   }): Promise<PriceSearchResult | null> => {
+    // 봇·자동화 브라우저는 가격 검색을 유발하지 않는다 (저장된 가격만 본다)
+    if (isAutomatedBrowser()) return null;
+
     // 진행 중인 이전 요청 취소
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
