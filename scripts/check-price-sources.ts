@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   sellersToReplace, decodeBadge, decodeShippingPolicy, describeShipping, encodeShippingPolicy, isStaleOffer, isWithinTtl,
-  partitionOffers, pickBestOffer, sortOverseasOffers, vendorsToRefresh, LIVE_VENDORS,
+  partitionOffers, pickBestOffer, sortOverseasOffers, needsDiscogsSearch, needsDomesticSearch, searchedAtStamp, DOMESTIC_VENDORS,
 } from '../src/lib/offerRules';
 import { collectMatches, fromMinorUnits, isOverseasLpMatch, toOverseasOffers, type CatalogVariant } from '../api-lib/shopify-catalog';
 import { isLpCategory, mapYes24Response } from '../api-lib/yes24-api';
@@ -103,11 +103,22 @@ check('6시간 지난 Discogs 는 어디에도 없음', Object.values(partitionO
 check('Discogs TTL', [isWithinTtl('discogs', hoursAgo(5), NOW), isWithinTtl('discogs', hoursAgo(6), NOW), isWithinTtl('yes24', hoursAgo(23), NOW)], [true, false, true]);
 
 // --- 재조회 대상 ---
-check('가격 없음 → 전체', vendorsToRefresh([], NOW), [...LIVE_VENDORS]);
-check('모두 최근', vendorsToRefresh([offer('yes24', 1, 1), offer('discogs', 1, 1)], NOW), []);
-check('Discogs 만 만료', vendorsToRefresh([offer('yes24', 1, 8), offer('discogs', 1, 8)], NOW), ['discogs']);
-check('24시간 경과 → 전체', vendorsToRefresh([offer('yes24', 1, 25)], NOW), [...LIVE_VENDORS]);
-check('종료 채널은 조회하지 않음', LIVE_VENDORS.some(vendor => ['naver', 'aladin', 'bunjang'].includes(vendor)), false);
+const needs = (offers: ReturnType<typeof offer>[], lastSyncedAt: string | null = null, createdAt: string | null = hoursAgo(1000)) =>
+  needsDomesticSearch({ offers, lastSyncedAt, createdAt }, NOW);
+check('조회한 적 없음', needs([]), true);
+check('국내 가격이 최근', needs([offer('yes24', 1, 23)]), false);
+check('국내 가격이 24시간 경과', needs([offer('yes24', 1, 25)], hoursAgo(25)), true);
+check('Discogs 가 최근이어도 국내는 따로 본다', needs([offer('yes24', 1, 25), offer('discogs', 1, 1)], hoursAgo(25)), true);
+check('종료 채널의 최근 가격은 조회로 치지 않음', needs([offer('aladin', 1, 1)]), true);
+check('0건이었지만 24시간 안에 조회함', needs([], hoursAgo(23)), false);
+check('다시 조회했는데 0건이면 옛 가격이 있어도 쉰다', needs([offer('yes24', 1, 48)], hoursAgo(1)), false);
+check('정상 0건 → 24시간', [23, 24].map(h => needsDomesticSearch({ offers: [], lastSyncedAt: searchedAtStamp(true, NOW) }, NOW + h * 3600_000)), [false, true]);
+check('판매처 오류 0건 → 1시간', [0.9, 1].map(h => needsDomesticSearch({ offers: [], lastSyncedAt: searchedAtStamp(false, NOW) }, NOW + h * 3600_000)), [false, true]);
+check('상품 등록 시각은 조회로 치지 않음', needs([], hoursAgo(2), new Date(NOW - 2 * 3600_000 + 300).toISOString()), true);
+check('등록 직후의 실제 조회는 인정', needs([], hoursAgo(2), new Date(NOW - 2 * 3600_000 - 5000).toISOString()), false);
+check('등록 직후 실패한 조회도 1시간 쉰다', needs([], searchedAtStamp(false, NOW), new Date(NOW - 60_000).toISOString()), false);
+check('Discogs 재조회', [needsDiscogsSearch([], NOW), needsDiscogsSearch([offer('discogs', 1, 5)], NOW), needsDiscogsSearch([offer('discogs', 1, 6), offer('yes24', 1, 1)], NOW)], [true, false, true]);
+check('종료 채널은 조회하지 않음', DOMESTIC_VENDORS.some(vendor => ['naver', 'aladin', 'bunjang'].includes(vendor)), false);
 
 // --- 저장 ---
 const seller = (channelId: string, vendorName: string) => ({ channelId, vendorName });

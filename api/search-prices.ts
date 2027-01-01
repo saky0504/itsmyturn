@@ -6,18 +6,21 @@
  */
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as cheerio from 'cheerio';
 import { getKrwRate } from '../api-lib/fx.js';
 import { searchOverseasOffers } from '../api-lib/shopify-catalog.js';
 import { searchYes24Api } from '../api-lib/yes24-api.js';
 import {
-  channelTtlMs,
+  DOMESTIC_VENDORS,
   decodeBadge,
   decodeShippingPolicy,
   describeShipping,
   encodeShippingPolicy,
   isWithinTtl,
+  needsDomesticSearch,
+  partitionOffers,
+  searchedAtStamp,
   sellersToReplace,
 } from '../src/lib/offerRules.js';
 
@@ -33,6 +36,8 @@ export default async function handler(
   request: VercelRequest,
   response: VercelResponse,
 ) {
+  const startedAt = Date.now();
+
   // CORS preflight 처리
   if (request.method === 'OPTIONS') {
     return response.status(200).setHeader('Access-Control-Allow-Origin', '*').setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS').setHeader('Access-Control-Allow-Headers', 'Content-Type').json({ ok: true });
@@ -101,30 +106,6 @@ export default async function handler(
       },
     });
 
-    // Supabase 연결 테스트 (테이블 존재 확인) - 실패해도 계속 진행
-    let dbAvailable = false;
-    try {
-      console.log('[가격 검색 API] Supabase 연결 테스트 시작...');
-      const { data, error: testError } = await supabase
-        .from('lp_products')
-        .select('id')
-        .limit(1);
-
-      if (testError) {
-        console.warn('[가격 검색 API] ⚠️ Supabase 테이블 접근 불가 (가격 검색은 계속 진행):', {
-          code: testError.code,
-          message: testError.message,
-        });
-        dbAvailable = false;
-      } else {
-        console.log('[가격 검색 API] ✅ Supabase 연결 성공, 테이블 접근 가능');
-        dbAvailable = true;
-      }
-    } catch (testErr: any) {
-      console.warn('[가격 검색 API] ⚠️ Supabase 연결 테스트 실패 (가격 검색은 계속 진행):', testErr.message);
-      dbAvailable = false;
-    }
-
     const { productId, artist, title, ean, discogsId, forceRefresh, vendor } = request.body;
 
     // 파라미터 검증
@@ -134,52 +115,43 @@ export default async function handler(
       });
     }
 
-    let identifier = { ean, discogsId, title, artist, vendor };
+    // vendor 가 없으면 국내 판매처 전체를 한 번에 조회한다 (화면이 쓰는 방식)
+    if (vendor && !Object.keys(VENDOR_FETCHERS).includes(vendor)) {
+      return jsonResponse(400, { error: '지원하지 않는 판매처입니다.' });
+    }
+    const vendors: string[] = vendor ? [vendor] : [...DOMESTIC_VENDORS];
 
-    // 1. 제품 ID가 있으면 DB에서 제품 정보 가져오기 (없어도 계속 진행)
+    // 1. 상품과 저장된 가격을 한 번에 읽는다. 못 읽어도 artist/title 로 조회는 하고 저장만 하지 않는다.
+    let product: StoredProduct | null = null;
     if (productId) {
-      try {
-        const { data, error } = await supabase
-          .from('lp_products')
-          .select('id, ean, discogs_id, title, artist')
-          .eq('id', productId)
-          .single();
-
-        if (error) {
-          console.warn('[가격 검색 API] ⚠️ 제품 조회 실패 (계속 진행):', error.message);
-          // 제품 조회 실패해도 artist/title로 계속 진행
-        } else if (data) {
-          identifier = {
-            ean: data.ean || ean,
-            discogsId: data.discogs_id || discogsId,
-            title: data.title || title,
-            artist: data.artist || artist,
-            vendor: vendor,
-          };
-        }
-      } catch (err: any) {
-        console.warn('[가격 검색 API] ⚠️ 제품 조회 예외 (계속 진행):', err.message);
-      }
+      const { data, error } = await supabase
+        .from('lp_products')
+        .select('id, ean, discogs_id, title, artist, created_at, last_synced_at, offers:lp_offers(*)')
+        .eq('id', productId)
+        .abortSignal(AbortSignal.timeout(DB_READ_TIMEOUT_MS))
+        .maybeSingle();
+      if (error) console.warn('[가격 검색 API] ⚠️ 제품 조회 실패 (저장 없이 진행):', error.message);
+      product = data as StoredProduct | null;
     }
 
-    // 2. 캐시 확인 (24시간, Discogs 는 6시간 이내 데이터) - productId가 있고 DB가 사용 가능할 때만
-    if (!forceRefresh && productId && dbAvailable) {
-      try {
-        const checkedAfter = new Date(Date.now() - channelTtlMs(vendor || '')).toISOString();
+    const identifier: ProductIdentifier = {
+      ean: product?.ean || ean,
+      discogsId: product?.discogs_id || discogsId,
+      title: product?.title || title,
+      artist: product?.artist || artist,
+    };
 
-        let cacheQuery = supabase
-          .from('lp_offers')
-          .select('*')
-          .eq('product_id', productId)
-          .gte('last_checked', checkedAfter);
-        if (vendor) cacheQuery = cacheQuery.eq('channel_id', vendor);
-        const { data, error: offersError } = await cacheQuery.order('base_price', { ascending: true });
-        const cachedOffers = data?.filter((o: any) => isWithinTtl(o.channel_id, o.last_checked));
-
-        if (offersError) {
-          console.warn('[가격 검색 API] ⚠️ 캐시 조회 오류 (무시하고 계속):', offersError.message);
-        } else if (cachedOffers && cachedOffers.length > 0) {
-          const offers = cachedOffers.map((o: any) => ({
+    // 2. 최근에 조회했으면 판매처를 부르지 않는다 (결과가 0건이었던 경우도 포함)
+    if (product && !forceRefresh) {
+      const stored = product.offers.map(row => ({ ...row, channelId: row.channel_id, lastChecked: row.last_checked }));
+      const isFresh = vendor
+        ? stored.some(o => o.channelId === vendor && isWithinTtl(vendor, o.lastChecked))
+        : !needsDomesticSearch({ offers: stored, lastSyncedAt: product.last_synced_at, createdAt: product.created_at });
+      if (isFresh) {
+        const { domestic, overseas } = partitionOffers(stored);
+        const offers = (vendor ? [...domestic, ...overseas].filter(o => o.channelId === vendor) : domestic)
+          .sort((a, b) => a.base_price - b.base_price)
+          .map(o => ({
             vendorName: o.vendor_name,
             channelId: o.channel_id,
             basePrice: o.base_price,
@@ -192,121 +164,54 @@ export default async function handler(
             affiliateCode: o.affiliate_code,
             affiliateParamKey: o.affiliate_param_key,
           }));
-
-          return jsonResponse(200, {
-            offers,
-            cached: true,
-            searchTime: 0,
-            productId,
-          });
-        }
-      } catch (cacheErr: any) {
-        console.warn('[가격 검색 API] ⚠️ 캐시 확인 예외 (계속 진행):', cacheErr.message);
+        return jsonResponse(200, { offers, cached: true, searchTime: 0, productId });
       }
     }
 
     // 3. 실시간 가격 검색
-    console.log(`[가격 검색 API] 검색 시작:`, JSON.stringify(identifier, null, 2));
-
-    // identifier 검증
     if (!identifier.artist || !identifier.title) {
       return jsonResponse(400, {
         error: 'Missing required fields',
         message: 'artist and title are required for price search',
-        identifier,
       });
     }
 
     const searchStartTime = Date.now();
+    const result = await searchVendors(identifier, vendors, SEARCH_DEADLINE_MS - (searchStartTime - startedAt));
+    const { failedVendors } = result;
+    const offers = result.offers.map(offer => ({
+      ...offer,
+      shippingKnown: describeShipping(offer.shippingFee, offer.shippingPolicy, offer.basePrice).known,
+    }));
+    const searchTime = parseFloat(((Date.now() - searchStartTime) / 1000).toFixed(2));
+    console.log(`[가격 검색 API] ${identifier.artist} - ${identifier.title}: ${offers.length}개, 실패 [${failedVendors.join(', ')}] (${searchTime}초)`);
 
-    let offers: VendorOffer[] = [];
-    let searchTime = 0;
-    try {
-      offers = (await collectPricesForProduct(identifier)).map(offer => ({
-        ...offer,
-        shippingKnown: describeShipping(offer.shippingFee, offer.shippingPolicy, offer.basePrice).known,
-      }));
-      searchTime = parseFloat(((Date.now() - searchStartTime) / 1000).toFixed(2));
-      console.log(`[가격 검색 API] 검색 완료: ${offers.length}개 (${searchTime}초)`);
-      if (offers.length === 0) {
-        console.log(`[가격 검색 API] ⚠️ 결과 없음 - 검색 쿼리나 필터링 문제 가능성`);
-      }
-    } catch (error: unknown) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      console.error(`[가격 검색 API] ❌ 검색 오류:`, {
-        message: err.message,
-        stack: err.stack,
-        name: err.name,
-        identifier,
-      });
-      return jsonResponse(500, {
-        error: 'Price search failed',
-        message: err.message || 'Unknown error during price search',
-        errorName: err.name,
-        identifier,
-      });
-    }
-
-    // 4. 검색 결과를 DB에 저장 (제품이 있고 offers가 있고 DB가 사용 가능할 때만)
-    // 결과가 0건이면 아무것도 건드리지 않는다. 벤더 API가 죽었을 때 기존 캐시를
-    // 지워버리면 재수집 경로가 없는 채널(naver 등)은 데이터가 영구 유실된다.
-    if (productId && dbAvailable && offers.length > 0) {
+    // 4. 저장
+    if (product) {
       try {
-        // 삽입 → 이전 행 삭제 순서. 반대로 하면 삽입이 실패했을 때 기존 가격까지 사라진다.
+        // 응답하지 못했거나 0건인 판매처의 기존 가격은 건드리지 않는다.
+        // 지워버리면 재수집 경로가 없는 채널(naver 등)은 데이터가 영구 유실된다.
         const checkedAt = new Date().toISOString();
-        const { error: insertError } = await supabase
-          .from('lp_offers')
-          .insert(offers.map(offer => ({
-            product_id: productId,
-            vendor_name: offer.vendorName,
-            channel_id: offer.channelId,
-            price: offer.basePrice,
-            base_price: offer.basePrice,
-            currency: 'KRW',
-            shipping_fee: offer.shippingFee || 0,
-            shipping_policy: encodeShippingPolicy(offer.shippingPolicy || '', offer.badge),
-            url: offer.url,
-            affiliate_url: null,
-            is_stock_available: offer.inStock ?? true,
-            last_checked: checkedAt,
-            // CHECK 제약이 'used' 를 거부한다. 중고·절판 표시는 shipping_policy 에 붙인다.
-            badge: null,
-          })));
-
-        if (insertError) {
-          console.error('[가격 검색 API] ⚠️ 새 오퍼 삽입 오류 (기존 오퍼 유지):', insertError);
-        } else {
-          for (const { channelId, vendorName } of sellersToReplace(offers)) {
-            const { error: deleteError } = await supabase
-              .from('lp_offers')
-              .delete()
-              .eq('product_id', productId)
-              .eq('channel_id', channelId)
-              .eq('vendor_name', vendorName)
-              .lt('last_checked', checkedAt);
-            if (deleteError) {
-              console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', deleteError);
-            }
-          }
+        const isSaved = offers.length > 0 && await replaceOffers(supabase, product.id, offers, checkedAt);
+        const patch = {
+          ...(isSaved && { updated_at: checkedAt }),
+          // 판매처 하나만 조회한 것을 "조회함"으로 적으면 나머지가 24시간 동안 갱신되지 않는다
+          ...(!vendor && { last_synced_at: searchedAtStamp(isSaved || (offers.length === 0 && failedVendors.length === 0)) }),
+        };
+        if (Object.keys(patch).length > 0) {
+          const { error } = await supabase.from('lp_products').update(patch).eq('id', product.id);
+          if (error) console.error('[가격 검색 API] ⚠️ 조회 시각 기록 오류:', error.message);
         }
-
-        // 제품의 last_synced_at 업데이트
-        await supabase
-          .from('lp_products')
-          .update({
-            last_synced_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', productId);
-      } catch (saveErr: any) {
-        console.warn('[가격 검색 API] ⚠️ DB 저장 실패 (결과는 반환):', saveErr.message);
+      } catch (saveErr: unknown) {
         // 저장 실패해도 검색 결과는 반환
+        console.warn('[가격 검색 API] ⚠️ DB 저장 실패 (결과는 반환):', errorText(saveErr));
       }
     }
 
     return jsonResponse(200, {
       offers,
       cached: false,
+      failedVendors,
       searchTime,
       productId: productId || null,
     });
@@ -322,6 +227,67 @@ export default async function handler(
 }
 
 
+interface StoredProduct {
+  id: string;
+  ean: string | null;
+  discogs_id: string | null;
+  title: string | null;
+  artist: string | null;
+  created_at: string | null;
+  last_synced_at: string | null;
+  offers: {
+    vendor_name: string;
+    channel_id: string;
+    base_price: number;
+    shipping_fee: number | null;
+    shipping_policy: string | null;
+    url: string;
+    is_stock_available: boolean;
+    last_checked: string | null;
+    badge?: string | null;
+    affiliate_code?: string | null;
+    affiliate_param_key?: string | null;
+  }[];
+}
+
+/** 새 가격을 넣은 뒤 같은 "채널+판매처"의 옛 행을 지운다. 반대로 하면 삽입이 실패했을 때 기존 가격까지 사라진다. */
+async function replaceOffers(supabase: SupabaseClient, productId: string, offers: VendorOffer[], checkedAt: string): Promise<boolean> {
+  const { error: insertError } = await supabase
+    .from('lp_offers')
+    .insert(offers.map(offer => ({
+      product_id: productId,
+      vendor_name: offer.vendorName,
+      channel_id: offer.channelId,
+      price: offer.basePrice,
+      base_price: offer.basePrice,
+      currency: 'KRW',
+      shipping_fee: offer.shippingFee || 0,
+      shipping_policy: encodeShippingPolicy(offer.shippingPolicy || '', offer.badge),
+      url: offer.url,
+      affiliate_url: null,
+      is_stock_available: offer.inStock ?? true,
+      last_checked: checkedAt,
+      // CHECK 제약이 'used' 를 거부한다. 중고·절판 표시는 shipping_policy 에 붙인다.
+      badge: null,
+    })));
+  if (insertError) {
+    console.error('[가격 검색 API] ⚠️ 새 오퍼 삽입 오류 (기존 오퍼 유지):', insertError);
+    return false;
+  }
+
+  await Promise.all(sellersToReplace(offers).map(async ({ channelId, vendorName }) => {
+    const { error } = await supabase
+      .from('lp_offers')
+      .delete()
+      .eq('product_id', productId)
+      .eq('channel_id', channelId)
+      .eq('vendor_name', vendorName)
+      .lt('last_checked', checkedAt);
+    if (error) console.error('[가격 검색 API] ⚠️ 기존 오퍼 삭제 오류:', error);
+  }));
+  return true;
+}
+
 // --- INLINED LIB ---
 
 export interface ProductIdentifier {
@@ -329,7 +295,6 @@ export interface ProductIdentifier {
   discogsId?: string;
   title?: string;
   artist?: string;
-  vendor?: string;
 }
 
 export interface VendorOffer {
@@ -350,40 +315,107 @@ export interface VendorOffer {
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-async function fetchWithRetry(url: string, retries = 1): Promise<string> {
-  let lastError = 'unknown';
-  for (let i = 0; i <= retries; i++) {
+/**
+ * 시간 배분. 함수는 10초(vercel.json maxDuration)에 잘리므로 저장까지 8초 안팎에 끝나야 한다.
+ * SEARCH_DEADLINE_MS 는 함수 시작부터 재며, 그때까지 응답하지 못한 판매처는 건너뛴다.
+ */
+const SEARCH_DEADLINE_MS = 7000;
+const DB_READ_TIMEOUT_MS = 2000;
+const REQUEST_TIMEOUT_MS = 4000;
+/** 부가 정보(중고 배송비, 환율) */
+const SUB_REQUEST_TIMEOUT_MS = 2000;
+const RETRY_DELAY_MS = 300;
+/** 마감에 중단 신호를 받은 판매처가 이미 얻은 결과를 돌려줄 틈 */
+const DEADLINE_GRACE_MS = 200;
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** "결과 없음"이 아니라 조회 자체가 실패한 경우 */
+class VendorError extends Error {
+  constructor(message: string, readonly isTransient = false) {
+    super(message);
+  }
+}
+
+/** signal(전체 마감)과 ms(요청 하나의 제한) 중 먼저 오는 쪽에 중단한다. 본문 읽기까지 run 안에서 끝내야 한다. */
+async function withTimeout<T>(signal: AbortSignal, ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new VendorError('시간 초과'));
+  if (signal.aborted) abort();
+  signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, ms);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+/** 봇 확인 페이지는 다른 사이트로 넘긴 뒤 200 을 준다 (Cafe24: veritas-hub.cafe24.com/challenge) */
+const isSameSite = (finalUrl: string, requestedUrl: string): boolean => {
+  if (!finalUrl) return true;
+  const site = new URL(requestedUrl).hostname.replace(/^www\./, '');
+  const host = new URL(finalUrl).hostname;
+  return host === site || host.endsWith(`.${site}`);
+};
+
+/** 실패하면 예외. 빨리 끝난 일시 오류(연결 실패, 5xx)만 한 번 더 시도한다. */
+async function fetchHtml(url: string, signal: AbortSignal): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-      const response = await fetch(url, {
-        headers: {
-          'User-Agent': USER_AGENT,
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-          'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
-          'Cache-Control': 'no-cache',
-          'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-          'Sec-Ch-Ua-Mobile': '?0',
-          'Sec-Ch-Ua-Platform': '"Windows"',
-          'Sec-Fetch-Dest': 'document',
-          'Sec-Fetch-Mode': 'navigate',
-          'Sec-Fetch-Site': 'none',
-          'Sec-Fetch-User': '?1',
-          'Upgrade-Insecure-Requests': '1'
-        },
-        signal: controller.signal,
+      return await withTimeout(signal, REQUEST_TIMEOUT_MS, async timeoutSignal => {
+        const response = await fetch(url, {
+          headers: {
+            'User-Agent': USER_AGENT,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+            'Cache-Control': 'no-cache',
+            'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+            'Sec-Ch-Ua-Mobile': '?0',
+            'Sec-Ch-Ua-Platform': '"Windows"',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1',
+            'Upgrade-Insecure-Requests': '1'
+          },
+          signal: timeoutSignal,
+        });
+        if (!response.ok) throw new VendorError(`HTTP ${response.status}`, response.status >= 500);
+        if (!isSameSite(response.url, url)) throw new VendorError(`다른 사이트로 이동: ${new URL(response.url).hostname}`);
+        const html = await response.text();
+        if (!html) throw new VendorError('빈 응답');
+        return html;
       });
-      clearTimeout(timeoutId);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.text();
     } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-      await new Promise(r => setTimeout(r, 1000));
+      const isTransient = err instanceof TypeError || (err instanceof VendorError && err.isTransient);
+      if (attempt > 0 || !isTransient || signal.aborted) throw err;
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
     }
   }
-  // 조용히 빈 문자열을 반환하면 벤더가 죽어도 아무도 모른다 (네이버 쇼핑 API 3주 방치 사례)
-  console.error(`[가격 검색 API] ❌ 스크래핑 실패: ${lastError} — ${url.substring(0, 120)}`);
-  return '';
+}
+
+/** Cafe24 쇼핑몰은 검색 결과가 0건이어도 모듈 클래스(xans-)가 있다. 없으면 봇 확인·오류 페이지다. */
+async function fetchCafe24Html(url: string, signal: AbortSignal): Promise<string> {
+  const html = await fetchHtml(url, signal);
+  if (!html.includes('xans-')) throw new VendorError('검색 페이지가 아님 (봇 확인 페이지)');
+  return html;
+}
+
+/** 결과가 나온 검색어에서 멈춘다. 끝까지 0건인데 실패한 요청이 있었으면 "없음"이 아니라 오류로 본다. */
+async function searchInTurn(queries: string[], search: (query: string) => Promise<VendorOffer[]>): Promise<VendorOffer[]> {
+  let failure: unknown = null;
+  for (const query of queries) {
+    try {
+      const offers = await search(query);
+      if (offers.length > 0) return offers;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  if (failure) throw failure;
+  return [];
 }
 
 function extractNumber(text: string): number {
@@ -762,15 +794,13 @@ async function fetchYes24Official(identifier: ProductIdentifier, queries: string
   return [];
 }
 
-async function fetchYes24Price(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+async function fetchYes24Price(identifier: ProductIdentifier, signal: AbortSignal): Promise<VendorOffer[]> {
   const searchYes24 = async (query: string) => {
-    try {
-      const url = `https://www.yes24.com/Product/Search?domain=ALL&query=${encodeURIComponent(query)}`;
+    const url = `https://www.yes24.com/Product/Search?domain=ALL&query=${encodeURIComponent(query)}`;
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-      const USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1';
+    const USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1';
 
+    const html = await withTimeout(signal, REQUEST_TIMEOUT_MS, async timeoutSignal => {
       const response = await fetch(url, {
         redirect: 'manual', // DO NOT follow the 302 redirect for EANs!
         headers: {
@@ -783,208 +813,169 @@ async function fetchYes24Price(identifier: ProductIdentifier): Promise<VendorOff
           'Sec-Fetch-Site': 'none',
           'Upgrade-Insecure-Requests': '1'
         },
-        signal: controller.signal,
+        signal: timeoutSignal,
       });
-      clearTimeout(timeoutId);
+      if (response.status === 302) return null; // 302 means NO RESULTS
+      if (!response.ok) throw new VendorError(`HTTP ${response.status}`);
+      return (await response.text()) || Promise.reject(new VendorError('빈 응답'));
+    });
+    if (html === null) return [];
 
-      if (!response.ok || response.status === 302) return []; // 302 means NO RESULTS
+    const $ = cheerio.load(html);
+    const rawOffers: { title: string; link: string; price: number; status: any; inStock: boolean; isUsed: boolean }[] = [];
 
-      const html = await response.text();
-      if (!html) return [];
+    $('.itemUnit').slice(0, 5).each((_, el) => {
+      const item = $(el);
+      const title = item.find('a.gd_name').text().trim() || item.find('.gd_name').text().trim() || item.find('.goods_name a').first().text().trim();
+      const link = item.find('a').first().attr('href');
+      const priceText = item.find('.yes_price, .price, .yes_b').first().text();
+      const price = extractNumber(priceText);
 
-      const $ = cheerio.load(html);
-      const rawOffers: { title: string; link: string; price: number; status: any; inStock: boolean; isUsed: boolean }[] = [];
+      if (!title || !link || !isValidPrice(price)) return;
+      if (!isValidLpMatch(title, identifier)) return;
 
-      $('.itemUnit').slice(0, 5).each((_, el) => {
-        const item = $(el);
-        const title = item.find('a.gd_name').text().trim() || item.find('.gd_name').text().trim() || item.find('.goods_name a').first().text().trim();
-        const link = item.find('a').first().attr('href');
-        const priceText = item.find('.yes_price, .price, .yes_b').first().text();
-        const price = extractNumber(priceText);
+      const status = parseStatusFlags(title);
+      const tagsRaw = item.find('.icon_line, .icon_tag, .yes_tag, .yes_b').text();
+      if (tagsRaw.includes('절판')) status.badge = 'out-of-print';
 
-        if (!title || !link || !isValidPrice(price)) return;
-        if (!isValidLpMatch(title, identifier)) return;
+      const isYes24Oos = item.find('.soldOut, .shortV').length > 0;
+      const inStock = price > 0 && !isYes24Oos;
+      const isUsed = link.includes('UsedShopHub') || link.includes('used');
+      if (isUsed) status.badge = 'used';
 
-        const status = parseStatusFlags(title);
-        const tagsRaw = item.find('.icon_line, .icon_tag, .yes_tag, .yes_b').text();
-        if (tagsRaw.includes('절판')) status.badge = 'out-of-print';
+      rawOffers.push({ title, link: link.startsWith('http') ? link : `https://www.yes24.com${link}`, price, status, inStock, isUsed });
+    });
 
-        const isYes24Oos = item.find('.soldOut, .shortV').length > 0;
-        const inStock = price > 0 && !isYes24Oos;
-        const isUsed = link.includes('UsedShopHub') || link.includes('used');
-        if (isUsed) status.badge = 'used';
+    // 중고 허브 페이지에서 배송비 + 직접 구매 링크 추출. 실패하면 기본값을 쓴다.
+    return Promise.all(rawOffers.map(async (raw): Promise<VendorOffer> => {
+      const offer: VendorOffer = {
+        vendorName: 'YES24',
+        channelId: 'yes24',
+        basePrice: raw.price,
+        shippingFee: 0,
+        shippingPolicy: raw.isUsed ? '상세정보 확인' : '5만원 무료',
+        url: raw.link,
+        inStock: raw.inStock,
+        badge: raw.status.badge,
+      };
+      if (!raw.isUsed || !raw.link.includes('UsedShopHub')) return offer;
 
-        rawOffers.push({ title, link: link.startsWith('http') ? link : `https://www.yes24.com${link}`, price, status, inStock, isUsed });
-      });
-
-      // 중고 허브 페이지에서 배송비 + 직접 구매 링크 추출
-      const offers: VendorOffer[] = [];
-      for (const raw of rawOffers) {
-        let shippingFee = 0;
-        let shippingPolicy = raw.isUsed ? '상세정보 확인' : '5만원 무료';
-        let finalUrl = raw.link;
-
-        if (raw.isUsed && raw.link.includes('UsedShopHub')) {
-          try {
-            const hubCtrl = new AbortController();
-            const hubTimeout = setTimeout(() => hubCtrl.abort(), 4000);
-            const hubRes = await fetch(raw.link, {
-              headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html', 'Accept-Language': 'ko-KR,ko;q=0.9' },
-              signal: hubCtrl.signal,
-            });
-            clearTimeout(hubTimeout);
-            if (hubRes.ok) {
-              const hubHtml = await hubRes.text();
-              const $h = cheerio.load(hubHtml);
-              // 최상단 판매자 배송비
-              const hubText = $h('.hGLi li').first().text().replace(/\s+/g, ' ');
-              const shipMatch = hubText.match(/배송비\s*[:\s]\s*([\d,]+)/);
-              if (shipMatch) {
-                shippingFee = extractNumber(shipMatch[1]);
-                shippingPolicy = '택배';
-              }
-              // 직접 구매 링크 (goods 페이지)
-              const goodsLink = $h('.hGLi li').first().find('a[href*="/product/goods/"]').first().attr('href');
-              if (goodsLink) {
-                finalUrl = goodsLink.startsWith('http') ? goodsLink : `https://www.yes24.com${goodsLink}`;
-              }
-            }
-          } catch { /* hub fetch 실패 시 기본값 유지 */ }
-        }
-
-        offers.push({
-          vendorName: 'YES24',
-          channelId: 'yes24',
-          basePrice: raw.price,
-          shippingFee,
-          shippingPolicy,
-          url: finalUrl,
-          inStock: raw.inStock,
-          badge: raw.status.badge,
+      try {
+        const hubHtml = await withTimeout(signal, SUB_REQUEST_TIMEOUT_MS, async timeoutSignal => {
+          const hubRes = await fetch(raw.link, {
+            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html', 'Accept-Language': 'ko-KR,ko;q=0.9' },
+            signal: timeoutSignal,
+          });
+          return hubRes.ok ? hubRes.text() : '';
         });
-      }
-      return offers;
-    } catch (e) { return []; }
+        const topSeller = cheerio.load(hubHtml)('.hGLi li').first();
+        const shipMatch = topSeller.text().replace(/\s+/g, ' ').match(/배송비\s*[:\s]\s*([\d,]+)/);
+        if (shipMatch) {
+          offer.shippingFee = extractNumber(shipMatch[1]);
+          offer.shippingPolicy = '택배';
+        }
+        // 직접 구매 링크 (goods 페이지)
+        const goodsLink = topSeller.find('a[href*="/product/goods/"]').first().attr('href');
+        if (goodsLink) offer.url = goodsLink.startsWith('http') ? goodsLink : `https://www.yes24.com${goodsLink}`;
+      } catch { /* 기본값 유지 */ }
+      return offer;
+    }));
   };
 
   const cleanEan = identifier.ean ? identifier.ean.replace(/[^0-9]/g, '') : '';
   const keywordQuery = `${identifier.artist} ${identifier.title} LP`;
 
-  const officialOffers = await fetchYes24Official(identifier, [cleanEan, keywordQuery].filter(Boolean));
+  const queries = [cleanEan, keywordQuery].filter(Boolean);
+  const officialOffers = await fetchYes24Official(identifier, queries);
   if (officialOffers) return officialOffers;
 
-  let offers: VendorOffer[] = [];
-  if (cleanEan) {
-    offers = await searchYes24(cleanEan);
-  }
-
-  if (offers.length === 0) {
-    offers = await searchYes24(keywordQuery);
-  }
-
-  return offers;
+  return searchInTurn(queries, searchYes24);
 }
 
-async function fetchKyoboPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+async function fetchKyoboPrice(identifier: ProductIdentifier, signal: AbortSignal): Promise<VendorOffer[]> {
   const searchKyobo = async (query: string) => {
-    try {
-      const url = `https://search.kyobobook.co.kr/search?keyword=${encodeURIComponent(query)}&gbCode=TOT&target=total`;
-      const html = await fetchWithRetry(url);
-      if (!html) return [];
+    const url = `https://search.kyobobook.co.kr/search?keyword=${encodeURIComponent(query)}&gbCode=TOT&target=total`;
+    const html = await fetchHtml(url, signal);
 
-      const $ = cheerio.load(html);
-      const offers: VendorOffer[] = [];
+    const $ = cheerio.load(html);
+    const offers: VendorOffer[] = [];
 
-      $('.prod_item').slice(0, 5).each((_, el) => {
-        const item = $(el);
-        const titleSpan = item.find('a.prod_info span[id^="cmdtName"]');
-        const title = titleSpan.length ? titleSpan.text().trim() : item.find('.prod_info').text().replace(/\s+/g, ' ').trim();
-        const link = item.find('a.prod_info').attr('href');
-        const priceText = item.find('.price .val').text();
-        const price = extractNumber(priceText);
+    $('.prod_item').slice(0, 5).each((_, el) => {
+      const item = $(el);
+      const titleSpan = item.find('a.prod_info span[id^="cmdtName"]');
+      const title = titleSpan.length ? titleSpan.text().trim() : item.find('.prod_info').text().replace(/\s+/g, ' ').trim();
+      const link = item.find('a.prod_info').attr('href');
+      const priceText = item.find('.price .val').text();
+      const price = extractNumber(priceText);
 
-        if (!title || !link || !isValidPrice(price)) return;
-        if (!isValidLpMatch(title, identifier)) return;
+      if (!title || !link || !isValidPrice(price)) return;
+      if (!isValidLpMatch(title, identifier)) return;
 
-        // In Kyobo, if there is a price it usually means it can be bought, but they have a state div just in case
-        const status = parseStatusFlags(title);
+      // In Kyobo, if there is a price it usually means it can be bought, but they have a state div just in case
+      const status = parseStatusFlags(title);
 
-        const kyoboStateDiv = item.find('.prod_purchase_state, .badge_inner span').text();
-        const isKyoboOos = kyoboStateDiv.includes('품절') || kyoboStateDiv.includes('절판');
-        if (kyoboStateDiv.includes('절판')) status.badge = 'out-of-print';
+      const kyoboStateDiv = item.find('.prod_purchase_state, .badge_inner span').text();
+      const isKyoboOos = kyoboStateDiv.includes('품절') || kyoboStateDiv.includes('절판');
+      if (kyoboStateDiv.includes('절판')) status.badge = 'out-of-print';
 
-        const inStock = price > 0 && !isKyoboOos;
+      const inStock = price > 0 && !isKyoboOos;
 
-        offers.push({
-          vendorName: '교보문고',
-          channelId: 'kyobo',
-          basePrice: price,
-          shippingFee: 0,
-          shippingPolicy: '조건부 무료',
-          url: link.startsWith('http') ? link : `https://product.kyobobook.co.kr${link}`,
-          inStock,
-          badge: status.badge,
-        });
+      offers.push({
+        vendorName: '교보문고',
+        channelId: 'kyobo',
+        basePrice: price,
+        shippingFee: 0,
+        shippingPolicy: '조건부 무료',
+        url: link.startsWith('http') ? link : `https://product.kyobobook.co.kr${link}`,
+        inStock,
+        badge: status.badge,
       });
-      return offers;
-    } catch (e) { return []; }
+    });
+    return offers;
   };
 
   const cleanEan = identifier.ean ? identifier.ean.replace(/[^0-9]/g, '') : '';
-  let offers: VendorOffer[] = [];
-  if (cleanEan) {
-    offers = await searchKyobo(cleanEan);
-  }
-
-  if (offers.length === 0) {
-    const keywordQuery = `${identifier.artist} ${identifier.title} LP`;
-    offers = await searchKyobo(keywordQuery);
-  }
-
-  return offers;
+  return searchInTurn([cleanEan, `${identifier.artist} ${identifier.title} LP`].filter(Boolean), searchKyobo);
 }
 
-async function fetchGimbabPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+async function fetchGimbabPrice(identifier: ProductIdentifier, signal: AbortSignal): Promise<VendorOffer[]> {
   const searchGimbab = async (query: string) => {
-    try {
-      const url = `https://gimbabrecords.com/product/search.html?keyword=${encodeURIComponent(query)}`;
-      const html = await fetchWithRetry(url);
-      if (!html) return [];
+    const url = `https://gimbabrecords.com/product/search.html?keyword=${encodeURIComponent(query)}`;
+    const html = await fetchCafe24Html(url, signal);
 
-      const $ = cheerio.load(html);
-      const offers: VendorOffer[] = [];
+    const $ = cheerio.load(html);
+    const offers: VendorOffer[] = [];
 
-      $('.prdList > li, .xans-search-list > li').slice(0, 5).each((_, el) => {
-        const item = $(el);
-        const title = item.find('strong.name a').text().trim() || item.find('.name a').text().trim() || item.find('.name').text().trim();
+    $('.prdList > li, .xans-search-list > li').slice(0, 5).each((_, el) => {
+      const item = $(el);
+      const title = item.find('strong.name a').text().trim() || item.find('.name a').text().trim() || item.find('.name').text().trim();
 
-        let priceText = item.find('li[rel="판매가"] span').text().trim();
-        if (!priceText) priceText = item.find('ul.spec li span').first().text().trim();
-        if (!priceText) priceText = item.find('.price').text().trim();
+      let priceText = item.find('li[rel="판매가"] span').text().trim();
+      if (!priceText) priceText = item.find('ul.spec li span').first().text().trim();
+      if (!priceText) priceText = item.find('.price').text().trim();
 
-        const price = extractNumber(priceText);
-        const link = item.find('a').attr('href');
+      const price = extractNumber(priceText);
+      const link = item.find('a').attr('href');
 
-        if (!title || !link || !isValidPrice(price)) return;
-        if (!isValidLpMatch(title, identifier)) return;
+      if (!title || !link || !isValidPrice(price)) return;
+      if (!isValidLpMatch(title, identifier)) return;
 
-        const status = parseStatusFlags(title);
-        const isGimbabOos = item.find('img[alt="품절"]').length > 0 || item.find('.icon_img img[alt="품절"]').length > 0;
-        const inStock = price > 0 && !isGimbabOos;
+      const status = parseStatusFlags(title);
+      const isGimbabOos = item.find('img[alt="품절"]').length > 0 || item.find('.icon_img img[alt="품절"]').length > 0;
+      const inStock = price > 0 && !isGimbabOos;
 
-        offers.push({
-          vendorName: '김밥레코즈',
-          channelId: 'gimbab',
-          basePrice: price,
-          shippingFee: 0,
-          shippingPolicy: '조건부 무료',
-          url: link.startsWith('http') ? link : `https://gimbabrecords.com${link}`,
-          inStock,
-          badge: status.badge,
-        });
+      offers.push({
+        vendorName: '김밥레코즈',
+        channelId: 'gimbab',
+        basePrice: price,
+        shippingFee: 0,
+        shippingPolicy: '조건부 무료',
+        url: link.startsWith('http') ? link : `https://gimbabrecords.com${link}`,
+        inStock,
+        badge: status.badge,
       });
-      return offers;
-    } catch (e) { return []; }
+    });
+    return offers;
   };
 
   const keywordQuery = `${identifier.artist} ${identifier.title} LP`;
@@ -1114,143 +1105,137 @@ async function fetchBunjangPrice(identifier: ProductIdentifier): Promise<VendorO
   } catch (e) { return []; }
 }
 
-async function fetchDiscogsPrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+async function fetchDiscogsPrice(identifier: ProductIdentifier, signal: AbortSignal): Promise<VendorOffer[]> {
   const token = process.env.DISCOGS_TOKEN;
   const releaseId = identifier.discogsId;
   if (!token || !releaseId) return [];
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
+  const stats = await withTimeout(signal, REQUEST_TIMEOUT_MS, async timeoutSignal => {
     const res = await fetch(`https://api.discogs.com/marketplace/stats/${releaseId}?curr_abbr=USD`, {
       headers: {
         'Authorization': `Discogs token=${token}`,
         'User-Agent': 'itsmyturn/1.0 +https://itsmyturn.app',
       },
-      signal: controller.signal,
+      signal: timeoutSignal,
     });
-    clearTimeout(timeoutId);
+    // 404는 마켓플레이스 미등록 릴리즈로 정상 케이스
+    if (res.status === 404) return null;
+    if (!res.ok) throw new VendorError(`HTTP ${res.status} (release ${releaseId})`);
+    return res.json();
+  });
 
-    if (!res.ok) {
-      // 404는 마켓플레이스 미등록 릴리즈로 정상 케이스
-      if (res.status !== 404) {
-        console.error(`[가격 검색 API] ❌ Discogs HTTP ${res.status} (release ${releaseId})`);
-      }
-      return [];
-    }
+  const numForSale: number = stats?.num_for_sale || 0;
+  const lowest = stats?.lowest_price;
+  if (stats?.blocked_from_sale || numForSale === 0 || !lowest?.value) return [];
 
-    const stats = await res.json();
-    const numForSale: number = stats?.num_for_sale || 0;
-    const lowest = stats?.lowest_price;
-    if (stats?.blocked_from_sale || numForSale === 0 || !lowest?.value) return [];
+  const rate = await getKrwRate(lowest.currency || 'USD', SUB_REQUEST_TIMEOUT_MS);
+  if (!rate) throw new VendorError('환율 조회 실패');
 
-    const rate = await getKrwRate(lowest.currency || 'USD');
-    if (!rate) return [];
+  // 100원 단위 반올림 — 환율 소수점 노이즈 제거
+  const krwPrice = Math.round((lowest.value * rate) / 100) * 100;
+  if (!isValidPrice(krwPrice)) return [];
 
-    // 100원 단위 반올림 — 환율 소수점 노이즈 제거
-    const krwPrice = Math.round((lowest.value * rate) / 100) * 100;
-    if (!isValidPrice(krwPrice)) return [];
-
-    return [{
-      vendorName: 'Discogs',
-      channelId: 'discogs',
-      basePrice: krwPrice,
-      shippingFee: 0,
-      shippingPolicy: `해외배송 별도 · 판매 ${numForSale}건`,
-      url: `https://www.discogs.com/sell/release/${releaseId}`,
-      inStock: true,
-      badge: 'used',
-    }];
-  } catch {
-    return [];
-  }
+  return [{
+    vendorName: 'Discogs',
+    channelId: 'discogs',
+    basePrice: krwPrice,
+    shippingFee: 0,
+    shippingPolicy: `해외배송 별도 · 판매 ${numForSale}건`,
+    url: `https://www.discogs.com/sell/release/${releaseId}`,
+    inStock: true,
+    badge: 'used',
+  }];
 }
 
-async function fetchDopePrice(identifier: ProductIdentifier): Promise<VendorOffer[]> {
+async function fetchDopePrice(identifier: ProductIdentifier, signal: AbortSignal): Promise<VendorOffer[]> {
   const searchDope = async (query: string) => {
-    try {
-      const url = `https://doperecord.com/product/search.html?keyword=${encodeURIComponent(query)}`;
-      const html = await fetchWithRetry(url);
-      if (!html) return [];
+    const url = `https://doperecord.com/product/search.html?keyword=${encodeURIComponent(query)}`;
+    const html = await fetchCafe24Html(url, signal);
 
-      const $ = cheerio.load(html);
-      const offers: VendorOffer[] = [];
+    const $ = cheerio.load(html);
+    const offers: VendorOffer[] = [];
 
-      $('.prdList > li').slice(0, 5).each((_, el) => {
-        const item = $(el);
-        // 상품명은 썸네일 img alt가 가장 깨끗함 ("상품명 :" 접두어 없음)
-        const title = (item.find('.thumbnail img').attr('alt') || item.find('.name a').text().replace(/상품명\s*:/, '')).trim();
+    $('.prdList > li').slice(0, 5).each((_, el) => {
+      const item = $(el);
+      // 상품명은 썸네일 img alt가 가장 깨끗함 ("상품명 :" 접두어 없음)
+      const title = (item.find('.thumbnail img').attr('alt') || item.find('.name a').text().replace(/상품명\s*:/, '')).trim();
 
-        // 가격은 ec-data-price 속성이 정본 (스펙 리스트는 "판매가" 라벨 span과 섞여 있음)
-        let priceText = item.find('.description').attr('ec-data-price') || '';
-        if (!priceText) {
-          priceText = item.find('ul.spec li span').filter((_, s) => $(s).text().includes('원')).first().text();
-        }
+      // 가격은 ec-data-price 속성이 정본 (스펙 리스트는 "판매가" 라벨 span과 섞여 있음)
+      let priceText = item.find('.description').attr('ec-data-price') || '';
+      if (!priceText) {
+        priceText = item.find('ul.spec li span').filter((_, s) => $(s).text().includes('원')).first().text();
+      }
 
-        const price = extractNumber(priceText);
-        const link = item.find('.name a').attr('href') || item.find('a').attr('href');
+      const price = extractNumber(priceText);
+      const link = item.find('.name a').attr('href') || item.find('a').attr('href');
 
-        if (!title || !link || !isValidPrice(price)) return;
-        if (!isValidLpMatch(title, identifier)) return;
+      if (!title || !link || !isValidPrice(price)) return;
+      if (!isValidLpMatch(title, identifier)) return;
 
-        const status = parseStatusFlags(title);
-        const isDopeOos = item.find('img[alt="품절"]').length > 0;
-        const inStock = price > 0 && !isDopeOos;
+      const status = parseStatusFlags(title);
+      const isDopeOos = item.find('img[alt="품절"]').length > 0;
+      const inStock = price > 0 && !isDopeOos;
 
-        offers.push({
-          vendorName: '도프레코드',
-          channelId: 'dope',
-          basePrice: price,
-          shippingFee: 0,
-          shippingPolicy: '조건부 무료',
-          url: link.startsWith('http') ? link : `https://doperecord.com${link}`,
-          inStock,
-          badge: status.badge,
-        });
+      offers.push({
+        vendorName: '도프레코드',
+        channelId: 'dope',
+        basePrice: price,
+        shippingFee: 0,
+        shippingPolicy: '조건부 무료',
+        url: link.startsWith('http') ? link : `https://doperecord.com${link}`,
+        inStock,
+        badge: status.badge,
       });
-      return offers;
-    } catch { return []; }
+    });
+    return offers;
   };
 
   // 도프 검색은 "LP" 접미어가 들어가면 매칭 실패가 잦음 (타이틀이 "3xLP" 형태)
   return await searchDope(`${identifier.artist} ${identifier.title}`);
 }
 
-export async function collectPricesForProduct(identifier: ProductIdentifier): Promise<VendorOffer[]> {
-  const { vendor } = identifier;
+type VendorFetcher = (identifier: ProductIdentifier, signal: AbortSignal) => Promise<VendorOffer[]>;
+
+const VENDOR_FETCHERS: Record<string, VendorFetcher> = {
+  naver: fetchNaverPrice,
+  aladin: fetchAladinPrice,
+  yes24: fetchYes24Price,
+  kyobo: fetchKyoboPrice,
+  gimbab: fetchGimbabPrice,
+  bunjang: fetchBunjangPrice,
+  discogs: fetchDiscogsPrice,
+  dope: fetchDopePrice,
+};
+
+/** 판매처를 동시에 조회한다. deadlineMs 안에 끝난 결과만 쓰고, 실패하거나 늦은 판매처는 failedVendors 로 알린다. */
+async function searchVendors(
+  identifier: ProductIdentifier,
+  vendors: string[],
+  deadlineMs: number,
+): Promise<{ offers: VendorOffer[]; failedVendors: string[] }> {
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(), Math.max(0, deadlineMs));
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    deadlineTimer = setTimeout(() => reject(new VendorError('마감 시간 초과')), Math.max(0, deadlineMs) + DEADLINE_GRACE_MS);
+  });
+
+  const results = await Promise.allSettled(
+    vendors.map(vendor => Promise.race([VENDOR_FETCHERS[vendor](identifier, controller.signal), deadline])),
+  );
+  clearTimeout(abortTimer);
+  clearTimeout(deadlineTimer);
+
   const offers: VendorOffer[] = [];
-
-  if (vendor === 'naver') {
-    return await fetchNaverPrice(identifier);
-  } else if (vendor === 'aladin') {
-    return await fetchAladinPrice(identifier);
-  } else if (vendor === 'yes24') {
-    return await fetchYes24Price(identifier);
-  } else if (vendor === 'kyobo') {
-    return await fetchKyoboPrice(identifier);
-  } else if (vendor === 'gimbab') {
-    return await fetchGimbabPrice(identifier);
-  } else if (vendor === 'bunjang') {
-    return await fetchBunjangPrice(identifier);
-  } else if (vendor === 'discogs') {
-    return await fetchDiscogsPrice(identifier);
-  } else if (vendor === 'dope') {
-    return await fetchDopePrice(identifier);
-  } else {
-    const results = await Promise.allSettled([
-      fetchNaverPrice(identifier),
-      fetchAladinPrice(identifier),
-      fetchYes24Price(identifier),
-      fetchKyoboPrice(identifier),
-      fetchGimbabPrice(identifier),
-      fetchBunjangPrice(identifier),
-      fetchDiscogsPrice(identifier),
-      fetchDopePrice(identifier),
-    ]);
-    for (const res of results) {
-      if (res.status === 'fulfilled') offers.push(...res.value);
+  const failedVendors: string[] = [];
+  results.forEach((result, i) => {
+    if (result.status === 'fulfilled') {
+      offers.push(...result.value);
+    } else {
+      failedVendors.push(vendors[i]);
+      // 조용히 넘기면 판매처가 죽어도 아무도 모른다 (네이버 쇼핑 API 3주 방치 사례)
+      console.error(`[가격 검색 API] ❌ ${vendors[i]} 조회 실패: ${errorText(result.reason)}`);
     }
-  }
-
-  return offers;
+  });
+  return { offers, failedVendors };
 }
