@@ -5,9 +5,8 @@ import { Grid, List, Search, Loader2, X } from 'lucide-react';
 import { MarketHeader } from '../../components/market/MarketHeader';
 import { calculateOfferFinalPrice, formatCurrency, type LpProduct } from '../../data/lpMarket';
 import { useSupabaseProducts } from '../../hooks/useSupabaseProducts';
-import { useOnDemandPriceSearch } from '../../hooks/useOnDemandPriceSearch';
 import { getDailyLpRecommendations } from '../../lib/recommendation';
-import { LIVE_VENDORS, pickBestOffer, vendorLabel } from '../../lib/offerRules';
+import { pickBestOffer, vendorLabel } from '../../lib/offerRules';
 
 function usePicksCount() {
   const [count, setCount] = useState(() => {
@@ -244,8 +243,7 @@ export function LpHome() {
   }, [searchQuery]);
 
   // Supabase 데이터 훅 사용
-  const { products, allProducts, totalCount, hasMore, isLoading, isLoadingMore, error, loadMore, refetch } = useSupabaseProducts(debouncedQuery);
-  const { searchPrices } = useOnDemandPriceSearch();
+  const { products, allProducts, totalCount, hasMore, isLoading, isLoadingMore, error, loadMore } = useSupabaseProducts(debouncedQuery);
   const picksCount = usePicksCount();
 
   // IntersectionObserver sentinel ref
@@ -274,63 +272,13 @@ export function LpHome() {
     return () => observer.disconnect();
   }, [handleLoadMore]);
 
+  // 저장된 가격만 보여준다. 홈에서는 가격 검색을 부르지 않는다 (방문자마다 같은 추천작을 반복 조회하게 된다)
   const featuredProducts = useMemo(() => {
     if (!debouncedQuery && allProducts.length > 0) {
       return getDailyLpRecommendations(allProducts, 6);
     }
     return [];
   }, [debouncedQuery, allProducts]);
-
-  // 자동 가격 검색 (Today's Picks)
-  const hasAutoSearchedPicks = useRef(false);
-
-  useEffect(() => {
-    if (featuredProducts.length === 0 || hasAutoSearchedPicks.current || debouncedQuery) return;
-
-    // Check if any of the featured products need an update (no offers)
-    // 가격이 있는 상품의 갱신은 상세 화면과 배치가 맡는다
-    const needsUpdate = featuredProducts.some(p => !p.offers || p.offers.length === 0);
-
-    if (needsUpdate) {
-      hasAutoSearchedPicks.current = true;
-      
-      const fetchPricesForPicks = async () => {
-        let hasChanges = false;
-        
-        for (const product of featuredProducts) {
-          for (const vendor of LIVE_VENDORS) {
-            try {
-              const result = await searchPrices({
-                productId: product.id,
-                artist: product.artist,
-                title: product.title,
-                ean: product.barcode ?? undefined,
-                discogsId: product.discogsId ?? undefined,
-                forceRefresh: true,
-                vendor: vendor
-              });
-              if (result) {
-                hasChanges = true;
-              }
-            } catch (err) {
-              console.error(`[${vendor}] Today's Pick 가격 검색 실패:`, err);
-            }
-            // slight delay to prevent rate limit
-            await new Promise(r => setTimeout(r, 500));
-          }
-          // longer delay between products
-          await new Promise(r => setTimeout(r, 1000));
-        }
-
-        if (hasChanges) {
-          // If any prices were fetched and saved, refetch the product list to show updated prices
-          refetch();
-        }
-      };
-
-      fetchPricesForPicks();
-    }
-  }, [featuredProducts, searchPrices, debouncedQuery, refetch]);
 
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(e.target.value);
