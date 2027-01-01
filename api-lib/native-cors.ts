@@ -2,8 +2,10 @@
 const APP_ORIGINS = ['capacitor://localhost', 'https://localhost'];
 
 /** 앱에서 온 요청에만 CORS 를 허용한다. 웹은 같은 origin 이라 필요 없다. */
-export function nativeCorsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get('origin') ?? '';
+export const nativeCorsHeaders = (req: Request): Record<string, string> =>
+  corsHeadersFor(req.headers.get('origin') ?? '');
+
+export function corsHeadersFor(origin: string): Record<string, string> {
   if (!APP_ORIGINS.includes(origin)) return { Vary: 'Origin' };
   return {
     Vary: 'Origin',

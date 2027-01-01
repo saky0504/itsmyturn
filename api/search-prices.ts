@@ -9,6 +9,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import * as cheerio from 'cheerio';
 import { getKrwRate } from '../api-lib/fx.js';
+import { corsHeadersFor } from '../api-lib/native-cors.js';
+import { isRateLimited } from '../api-lib/rate-limit.js';
 import { searchOverseasOffers } from '../api-lib/shopify-catalog.js';
 import { searchYes24Api } from '../api-lib/yes24-api.js';
 import {
@@ -23,14 +25,11 @@ import {
   searchedAtStamp,
   sellersToReplace,
 } from '../src/lib/offerRules.js';
+import { isAutomatedUserAgent } from '../src/lib/bot-ua.js';
 
 
-// CORS 헤더는 jsonResponse 함수에서 처리
-
-// 자동화 클라이언트(수집 봇, 헤드리스 브라우저)는 가격 검색을 돌리지 않는다.
-// 상품 페이지를 렌더링하는 봇이 페이지마다 이 함수를 불러 판매처 조회와 DB 쓰기를 유발했다.
-// src/lib/bot-ua.ts 의 AUTOMATED_UA 와 같은 목록 — 바꿀 때 함께 바꾼다.
-const AUTOMATED_UA = /bot\b|bot\/|crawl|spider|externalagent|externalhit|exauser|yeti|daumoa|scrap|headless|lighthouse|prerender|python-requests|curl\/|wget|axios|node-fetch|go-http-client/i;
+/** 상품 하나를 열면 많아야 국내 1회 + 해외 1회다. 통신사처럼 IP 를 함께 쓰는 경우까지 넉넉히 잡는다. */
+const MAX_CALLS_PER_MINUTE = 20;
 
 export default async function handler(
   request: VercelRequest,
@@ -38,32 +37,27 @@ export default async function handler(
 ) {
   const startedAt = Date.now();
 
-  // CORS preflight 처리
-  if (request.method === 'OPTIONS') {
-    return response.status(200).setHeader('Access-Control-Allow-Origin', '*').setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS').setHeader('Access-Control-Allow-Headers', 'Content-Type').json({ ok: true });
+  // 웹은 같은 origin 이라 CORS 가 필요 없다. 앱 웹뷰의 origin 만 허용한다.
+  Object.entries(corsHeadersFor(request.headers.origin ?? '')).forEach(([name, value]) => response.setHeader(name, value));
+  const jsonResponse = (status: number, data: Record<string, unknown>) => response.status(status).json(data);
+
+  if (request.method === 'OPTIONS') return jsonResponse(200, { ok: true });
+  if (request.method !== 'POST') return jsonResponse(405, { error: 'Method not allowed' });
+
+  // 자동화 클라이언트(수집 봇, 헤드리스 브라우저)는 가격 검색을 돌리지 않는다.
+  // 상품 페이지를 렌더링하는 봇이 페이지마다 이 함수를 불러 판매처 조회와 DB 쓰기를 유발했다.
+  if (isAutomatedUserAgent(request.headers['user-agent'])) {
+    response.setHeader('Cache-Control', 'no-store');
+    return jsonResponse(403, { error: 'Automated clients are not allowed' });
   }
 
-  // POST만 허용
-  if (request.method !== 'POST') {
-    return response.status(405).setHeader('Access-Control-Allow-Origin', '*').json({ error: 'Method not allowed' });
+  // Vercel 은 이 헤더를 직접 채운다. 없으면 로컬 실행이라 제한하지 않는다.
+  const ip = String(request.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+  if (ip && isRateLimited(ip, MAX_CALLS_PER_MINUTE)) {
+    response.setHeader('Retry-After', '60');
+    response.setHeader('Cache-Control', 'no-store');
+    return jsonResponse(429, { error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' });
   }
-
-  const userAgent = String(request.headers['user-agent'] || '');
-  if (!userAgent || AUTOMATED_UA.test(userAgent)) {
-    return response.status(403)
-      .setHeader('Access-Control-Allow-Origin', '*')
-      .setHeader('Cache-Control', 'no-store')
-      .json({ error: 'Automated clients are not allowed' });
-  }
-
-  // 모든 응답에 CORS 헤더 추가하는 헬퍼
-  const jsonResponse = (status: number, data: Record<string, unknown>) => {
-    return response.status(status)
-      .setHeader('Access-Control-Allow-Origin', '*')
-      .setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
-      .setHeader('Access-Control-Allow-Headers', 'Content-Type')
-      .json(data);
-  };
 
   // 해외 가격(Shopify)은 약관상 저장할 수 없다. Supabase 클라이언트를 만들기 전에 끝내서 저장 경로에 닿지 않게 한다.
   if (request.body?.mode === 'overseas') {
