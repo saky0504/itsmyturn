@@ -69,6 +69,7 @@ npm run dev
 | `npm run type-check` | TypeScript only |
 | `npm run lint` / `lint:fix` | ESLint |
 | `npm run test:blocked-words` | Check the comment word filter |
+| `npm run test:price-sources` | Check price source logic (no network or DB) |
 | `npm run hourly-sync` | Run the data sync job |
 | `npm run fetch-lp-data` | Fetch LP data |
 | `npm run sync-lp-prices` | Sync prices |
@@ -87,6 +88,8 @@ Names only. Never commit values. `VITE_*` variables end up in the public JavaScr
 - `DISCOGS_TOKEN`, `DISCOGS_ACCESS_TOKEN`, `DISCOGS_USER_AGENT`
 - `ALADIN_TTB_KEY`
 - `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` (the on-demand Naver fetcher is disabled)
+- `YES24_API_KEY` (optional; without it YES24 prices come from the search page)
+- `SHOPIFY_CATALOG_CLIENT_ID`, `SHOPIFY_CATALOG_CLIENT_SECRET` (optional; higher rate limit for overseas prices), `SHOPIFY_AGENT_PROFILE_URL` (optional; defaults to `public/ucp/agent-profile.json` on the live site)
 - `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` (new-release cron only)
 - `INDEXNOW_KEY`
 - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_CLIENT_ID` (revoking Sign in with Apple on account deletion)

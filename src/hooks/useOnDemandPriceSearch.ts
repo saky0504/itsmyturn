@@ -8,8 +8,10 @@ export interface PriceOffer {
   basePrice: number;
   shippingFee: number;
   shippingPolicy: string;
+  shippingKnown: boolean;
   url: string;
   inStock: boolean;
+  badge?: string;
   affiliateCode?: string;
   affiliateParamKey?: string;
 }

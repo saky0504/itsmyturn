@@ -26,15 +26,11 @@ import {
 } from '../../data/lpMarket';
 import { useLpProducts } from '../../hooks/useLpProducts';
 import { isIosApp, webUrl } from '../../lib/platform';
+import { pickBestOffer, vendorLabel } from '../../lib/offerRules';
 
 type SortKey = 'finalPrice' | 'rarity' | 'yield';
 
-const getBestOffer = (offers: LpOffer[]) => {
-  if (!offers?.length) return undefined;
-  return [...offers]
-    .filter((offer) => offer.inStock)
-    .sort((a, b) => calculateOfferFinalPrice(a) - calculateOfferFinalPrice(b))[0];
-};
+const getBestOffer = (offers: LpOffer[]) => pickBestOffer(offers?.filter((offer) => offer.inStock) ?? []);
 
 const getSparklinePoints = (product: LpProduct) => {
   const recent = product.priceHistory.slice(-6);
@@ -141,9 +137,9 @@ export function LpPriceList() {
     <>
       <Helmet>
         <title>it's my turn</title>
-        <meta name="description" content="국내 LP 레코드 가격 비교. 네이버, 알라딘, Yes24, 교보문고를 한눈에." />
+        <meta name="description" content="국내 LP 레코드 가격 비교. 예스24, 교보문고, 김밥레코즈, 도프레코드를 한눈에." />
         <meta property="og:title" content="it's my turn" />
-        <meta property="og:description" content="국내 LP 레코드 가격 비교. 네이버, 알라딘, Yes24, 교보문고를 한눈에." />
+        <meta property="og:description" content="국내 LP 레코드 가격 비교. 예스24, 교보문고, 김밥레코즈, 도프레코드를 한눈에." />
         <meta property="og:type" content="website" />
       </Helmet>
       <div className="min-h-screen bg-background relative">
@@ -297,11 +293,11 @@ export function LpPriceList() {
                               </div>
                             </div>
                             <div className="text-sm text-gray-500">
-                              {bestOffer.vendorName} · {bestOffer.channelId}
+                              {vendorLabel(bestOffer.vendorName)} · {bestOffer.channelId}
                             </div>
                           </>
                         ) : (
-                          <p className="text-sm text-gray-500">현재 재고 없음</p>
+                          <p className="text-sm text-gray-500">최근 확인된 가격 없음</p>
                         )}
                       </div>
                       {sparkline && (

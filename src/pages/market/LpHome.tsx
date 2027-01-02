@@ -7,6 +7,7 @@ import { calculateOfferFinalPrice, formatCurrency, type LpProduct } from '../../
 import { useSupabaseProducts } from '../../hooks/useSupabaseProducts';
 import { useOnDemandPriceSearch } from '../../hooks/useOnDemandPriceSearch';
 import { getDailyLpRecommendations } from '../../lib/recommendation';
+import { LIVE_VENDORS, pickBestOffer, vendorLabel } from '../../lib/offerRules';
 
 function usePicksCount() {
   const [count, setCount] = useState(() => {
@@ -24,21 +25,13 @@ function usePicksCount() {
   return count;
 }
 
-const getBestOffer = (offers: LpProduct['offers']) => {
-  if (!offers?.length) return undefined;
-  const inStockOffers = offers.filter((offer) => offer.inStock);
-  const offersToUse = inStockOffers.length > 0 ? inStockOffers : offers;
-  return [...offersToUse]
-    .sort((a, b) => calculateOfferFinalPrice(a) - calculateOfferFinalPrice(b))[0];
-};
-
 interface ProductCardProps {
   product: LpProduct;
   variant?: 'default' | 'featured' | 'compact' | 'list';
 }
 
 function ProductCard({ product, variant = 'default' }: ProductCardProps) {
-  const bestOffer = getBestOffer(product.offers);
+  const bestOffer = pickBestOffer(product.offers);
   const finalPrice = bestOffer ? calculateOfferFinalPrice(bestOffer) : null;
 
   if (variant === 'list') {
@@ -107,7 +100,7 @@ function ProductCard({ product, variant = 'default' }: ProductCardProps) {
                   {formatCurrency(finalPrice)}
                 </span>
                 {bestOffer && (
-                  <span className="text-[11px] text-muted-foreground/60">{bestOffer.vendorName}</span>
+                  <span className="text-[11px] text-muted-foreground/60">{vendorLabel(bestOffer.vendorName)}</span>
                 )}
               </div>
             ) : (
@@ -294,14 +287,9 @@ export function LpHome() {
   useEffect(() => {
     if (featuredProducts.length === 0 || hasAutoSearchedPicks.current || debouncedQuery) return;
 
-    // Check if any of the featured products need an update (no offers or stale offers)
-    const needsUpdate = featuredProducts.some(p => {
-      if (!p.offers || p.offers.length === 0) return true;
-      const lastChecked = p.offers.map(o => o.lastChecked ? new Date(o.lastChecked).getTime() : 0).sort((a, b) => b - a)[0];
-      if (!lastChecked) return true;
-      const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
-      return lastChecked < oneDayAgo;
-    });
+    // Check if any of the featured products need an update (no offers)
+    // 가격이 있는 상품의 갱신은 상세 화면과 배치가 맡는다
+    const needsUpdate = featuredProducts.some(p => !p.offers || p.offers.length === 0);
 
     if (needsUpdate) {
       hasAutoSearchedPicks.current = true;
@@ -310,9 +298,7 @@ export function LpHome() {
         let hasChanges = false;
         
         for (const product of featuredProducts) {
-          // naver 제외: 쇼핑 검색 API가 2026-07-31 종료되어 항상 0건이다
-          const vendors = ['aladin', 'yes24', 'kyobo', 'gimbab', 'discogs', 'dope'];
-          for (const vendor of vendors) {
+          for (const vendor of LIVE_VENDORS) {
             try {
               const result = await searchPrices({
                 productId: product.id,
@@ -354,9 +340,9 @@ export function LpHome() {
     <div className="min-h-screen bg-background">
       <Helmet>
         <title>it's my turn</title>
-        <meta name="description" content="국내 LP 레코드 가격 비교. 네이버, 알라딘, Yes24, 교보문고를 한눈에." />
+        <meta name="description" content="국내 LP 레코드 가격 비교. 예스24, 교보문고, 김밥레코즈, 도프레코드를 한눈에." />
         <meta property="og:title" content="it's my turn" />
-        <meta property="og:description" content="국내 LP 레코드 가격 비교. 네이버, 알라딘, Yes24, 교보문고를 한눈에." />
+        <meta property="og:description" content="국내 LP 레코드 가격 비교. 예스24, 교보문고, 김밥레코즈, 도프레코드를 한눈에." />
         <meta property="og:type" content="website" />
       </Helmet>
       <MarketHeader />
@@ -493,6 +479,10 @@ export function LpHome() {
               <p className="text-muted-foreground">No search results</p>
             </div>
           )}
+
+          <p className="pt-8 text-center text-xs text-muted-foreground">
+            상품·가격 정보 제공: 예스24, 교보문고, 김밥레코즈, 도프레코드
+          </p>
         </main>
       </div>
     </div>
