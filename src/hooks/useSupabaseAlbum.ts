@@ -119,6 +119,8 @@ interface DbProduct {
     description: string;
     offers?: DbOffer[];
     editions?: DbEdition[];
+    created_at?: string | null;
+    last_synced_at?: string | null;
     category?: string;
     sub_category?: string;
     barcode?: string;
@@ -142,6 +144,9 @@ function mapDbProductToAppProduct(dbItem: DbProduct): LpProduct {
         barcode: dbItem.ean, // Map 'ean' from DB
         summary: dbItem.description, // Map 'description' from DB
         track_list: dbItem.track_list, // Map 'track_list' from DB
+
+        lastSyncedAt: dbItem.last_synced_at,
+        createdAt: dbItem.created_at,
 
         color: 'Black',
         edition: 'Standard',

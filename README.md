@@ -68,6 +68,7 @@ npm run dev
 | `npm run preview` | Serve the build |
 | `npm run type-check` | TypeScript only |
 | `npm run lint` / `lint:fix` | ESLint |
+| `npm test` | Unit tests (vitest) |
 | `npm run test:blocked-words` | Check the comment word filter |
 | `npm run test:price-sources` | Check price source logic (no network or DB) |
 | `npm run hourly-sync` | Run the data sync job |

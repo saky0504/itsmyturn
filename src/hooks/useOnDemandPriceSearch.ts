@@ -1,6 +1,6 @@
-import { useState, useCallback, useRef } from 'react';
-import { webUrl } from '../lib/platform';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { isAutomatedBrowser } from '../lib/bot-ua';
+import { webUrl } from '../lib/platform';
 
 export interface PriceOffer {
   vendorName: string;
@@ -33,19 +33,30 @@ export interface UseOnDemandPriceSearchResult {
     forceRefresh?: boolean;
     vendor?: string;
   }) => Promise<PriceSearchResult | null>;
+  /** 진행 중인 요청을 취소한다 */
+  cancel: () => void;
   isLoading: boolean;
   error: Error | null;
 }
 
 /**
  * 온디맨드 가격 검색 훅
- * Edge Function을 호출하여 실시간 가격 검색 또는 캐시된 데이터 반환
+ * vendor 를 주지 않으면 국내 판매처 전체를 한 번의 호출로 조회한다. 화면을 떠나면 요청을 취소한다.
  */
 export const useOnDemandPriceSearch = (): UseOnDemandPriceSearchResult => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
+
+  const cancel = useCallback(() => {
+    requestIdRef.current++;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsLoading(false);
+  }, []);
+
+  useEffect(() => cancel, [cancel]);
 
   const searchPrices = useCallback(async (params: {
     productId?: string;
@@ -117,5 +128,5 @@ export const useOnDemandPriceSearch = (): UseOnDemandPriceSearchResult => {
     }
   }, []);
 
-  return { searchPrices, isLoading, error };
+  return { searchPrices, cancel, isLoading, error };
 };

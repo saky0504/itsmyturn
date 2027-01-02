@@ -4,14 +4,19 @@
  * "현재가" 기준은 offer-freshness.ts 에 있다.
  */
 import { isCurrentPrice } from './offer-freshness.js';
+import { isOverseasChannel } from './offer-region.js';
+
+export { isOverseasChannel };
 
 export type OfferBadge = 'fresh' | 'lowest' | 'exclusive' | 'used' | 'out-of-print';
 
-/** 화면이 차례로 조회하는 채널 */
-export const LIVE_VENDORS = ['yes24', 'kyobo', 'gimbab', 'discogs', 'dope'] as const;
+/** 가격 검색 한 번에 함께 조회하는 국내 채널 */
+export const DOMESTIC_VENDORS = ['yes24', 'kyobo', 'gimbab', 'dope'] as const;
 
 const HOUR_MS = 60 * 60 * 1000;
 const PRICE_TTL_MS = 24 * HOUR_MS;
+/** 판매처 오류로 0건이면 이만큼만 쉬고 다시 조회한다 */
+const FAILED_SEARCH_RETRY_MS = HOUR_MS;
 /** Discogs 데이터는 6시간이 지나면 보여주지 않는다. 경계에서 넘기지 않게 조금 일찍 만료시킨다. */
 const DISCOGS_TTL_MS = 5.5 * HOUR_MS;
 
@@ -30,8 +35,6 @@ export const channelTtlMs = (channelId: string): number =>
 
 export const isWithinTtl = (channelId: string, lastChecked: string | null | undefined, now = Date.now()): boolean =>
   ageMs(lastChecked, now) < channelTtlMs(channelId);
-
-export const isOverseasChannel = (channelId: string): boolean => channelId === 'discogs';
 
 export const isStaleOffer = (offer: DatedOffer, now = Date.now()): boolean =>
   !isCurrentPrice({ channel_id: offer.channelId, last_checked: offer.lastChecked ?? null }, now);
@@ -64,14 +67,37 @@ export function pickBestOffer<T extends DatedOffer & { basePrice: number; shippi
   return (inStock.length > 0 ? inStock : domestic).sort((a, b) => total(a) - total(b))[0];
 }
 
-/** 지금 다시 조회해야 하는 채널 */
-export function vendorsToRefresh(offers: DatedOffer[], now = Date.now()): string[] {
-  const newestAge = Math.min(Infinity, ...offers.map(offer => ageMs(offer.lastChecked, now)));
-  if (newestAge > PRICE_TTL_MS) return [...LIVE_VENDORS];
-  const discogs = offers.filter(offer => offer.channelId === 'discogs');
-  const isDiscogsExpired = discogs.length > 0 && !discogs.some(offer => isWithinTtl('discogs', offer.lastChecked, now));
-  return isDiscogsExpired ? ['discogs'] : [];
+/**
+ * lp_products.last_synced_at 에 적을 시각. 0건이어도 적어야 열 때마다 다시 조회하지 않는다.
+ * 컬럼이 하나뿐이라, 실패한 조회는 시각을 앞당겨 적어 1시간 뒤에 만료되게 한다.
+ */
+export const searchedAtStamp = (isComplete: boolean, now = Date.now()): string =>
+  new Date(isComplete ? now : now - PRICE_TTL_MS + FAILED_SEARCH_RETRY_MS).toISOString();
+
+/**
+ * 상품을 등록하는 코드도 last_synced_at 에 등록 시각을 적는다. 그 값은 가격을 조회한 적이 없다는 뜻이다.
+ * 등록 시각은 저장 직전에 만들어지므로 created_at 보다 조금 앞선다.
+ */
+const isImportStamp = (syncedAt: string | null | undefined, createdAt: string | null | undefined): boolean => {
+  const gap = Date.parse(createdAt ?? '') - Date.parse(syncedAt ?? '');
+  return gap >= -1000 && gap <= 10 * 60 * 1000;
+};
+
+/** 국내 가격을 다시 조회할 때가 됐는지. Discogs 확인 시각은 섞지 않는다. */
+export function needsDomesticSearch(
+  { offers, lastSyncedAt, createdAt }: { offers: DatedOffer[]; lastSyncedAt?: string | null; createdAt?: string | null },
+  now = Date.now(),
+): boolean {
+  const ages = offers
+    .filter(offer => (DOMESTIC_VENDORS as readonly string[]).includes(offer.channelId))
+    .map(offer => ageMs(offer.lastChecked, now));
+  if (!isImportStamp(lastSyncedAt, createdAt)) ages.push(ageMs(lastSyncedAt, now));
+  return Math.min(Infinity, ...ages) >= PRICE_TTL_MS;
 }
+
+/** 보여줄 수 있는 Discogs 가격이 저장돼 있지 않은지 */
+export const needsDiscogsSearch = (offers: DatedOffer[], now = Date.now()): boolean =>
+  !offers.some(offer => offer.channelId === 'discogs' && isWithinTtl('discogs', offer.lastChecked, now));
 
 /** 새 결과로 교체할 "채널+판매처". 결과에 없는 판매처의 기존 가격은 지우지 않는다. */
 export const sellersToReplace = (offers: { channelId: string; vendorName: string }[]) =>

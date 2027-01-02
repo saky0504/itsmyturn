@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import { useMemo, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link, useParams } from 'react-router-dom';
 import { useIsMobile } from '../../../components/ui/use-mobile';
 import { Helmet } from 'react-helmet-async';
@@ -21,16 +21,14 @@ import {
 } from '../../data/lpMarket';
 import { useSupabaseAlbum } from '../../hooks/useSupabaseAlbum';
 import { useOnDemandPriceSearch } from '../../hooks/useOnDemandPriceSearch';
-import { useOverseasOffers } from '../../hooks/useOverseasOffers';
 import { OverseasOffers } from '../../components/market/OverseasOffers';
 import { StaleOffers } from '../../components/market/StaleOffers';
 import {
-  LIVE_VENDORS,
   describeShipping,
+  needsDomesticSearch,
   partitionOffers,
   pickBestOffer,
   vendorLabel,
-  vendorsToRefresh,
 } from '../../lib/offerRules';
 
 function SpinningLP({ size = 68 }: { size?: number }) {
@@ -49,43 +47,23 @@ export function LpProductDetail() {
   const { productId } = useParams();
   const isMobile = useIsMobile();
   const { product, isLoading, refetch } = useSupabaseAlbum(productId);
-  const { searchPrices, isLoading: isSearchingPrice } = useOnDemandPriceSearch();
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const hasAutoSearched = useRef(false); // 자동 검색 중복 방지
+  const { searchPrices, cancel: cancelSearch, isLoading: isSearchingPrice, error: searchError } = useOnDemandPriceSearch();
+  const autoSearchedId = useRef<string | null>(null); // 자동 검색 중복 방지
 
-  const [overseasRefreshKey, setOverseasRefreshKey] = useState(0);
-  const overseasResult = useOverseasOffers(product?.artist, product?.title, overseasRefreshKey);
-
-  const refreshPrices = useCallback(async (vendors: readonly string[]) => {
+  // 국내 판매처 전체를 한 번의 호출로 조회한다. 병렬 조회와 마감 시간은 서버가 맡는다.
+  const refreshPrices = useCallback(async (forceRefresh: boolean) => {
     if (!product) return;
-    setIsRefreshing(true);
-    for (const vendor of vendors) {
-      try {
-        const result = await searchPrices({
-          productId: product.id,
-          artist: product.artist,
-          title: product.title,
-          ean: product.barcode ?? undefined,
-          discogsId: product.discogsId ?? undefined,
-          forceRefresh: true,
-          vendor,
-        });
-        // 서버가 DB 에 반영했으므로 다시 읽는다
-        if (result) await refetch();
-      } catch (err) {
-        console.error(`[${vendor}] 가격 검색 실패:`, err);
-      }
-      // API Ban 방지 및 서버 과부하 방지를 위한 1.5초 대기
-      await new Promise(resolve => setTimeout(resolve, 1500));
-    }
-    setIsRefreshing(false);
+    const result = await searchPrices({
+      productId: product.id,
+      artist: product.artist,
+      title: product.title,
+      ean: product.barcode ?? undefined,
+      discogsId: product.discogsId ?? undefined,
+      forceRefresh,
+    });
+    // 서버가 DB 에 반영했으므로 다시 읽는다
+    if (result) refetch();
   }, [product, searchPrices, refetch]);
-
-  const handleManualRefresh = () => {
-    if (isRefreshing || isSearchingPrice) return;
-    setOverseasRefreshKey(key => key + 1);
-    refreshPrices(LIVE_VENDORS);
-  };
 
   const { sortedOffers, overseasOffers, staleOffers } = useMemo(() => {
     // 같은 판매처·같은 가격은 한 번만 보여준다. 가장 최근에 확인한 것을 남긴다.
@@ -102,14 +80,16 @@ export function LpProductDetail() {
     return { sortedOffers: domestic.sort(byFinalPrice), overseasOffers: overseas, staleOffers: stale };
   }, [product]);
 
-  // 제품이 로드되면 오래된 채널만 차례로 다시 검색
+  // 마지막 국내 조회가 오래됐을 때만 상품당 한 번 자동으로 검색
   useEffect(() => {
-    if (!product || isLoading || hasAutoSearched.current) return;
-    const vendors = vendorsToRefresh(product.offers);
-    if (vendors.length === 0) return;
-    hasAutoSearched.current = true;
-    refreshPrices(vendors);
-  }, [product, isLoading, refreshPrices]);
+    if (!product || isLoading || product.id !== productId || autoSearchedId.current === product.id) return;
+    if (!needsDomesticSearch(product)) return;
+    autoSearchedId.current = product.id;
+    refreshPrices(false);
+  }, [product, productId, isLoading, refreshPrices]);
+
+  // 다른 상품으로 옮기면 이전 상품의 요청을 취소한다 (화면을 떠날 때는 훅이 취소한다)
+  useEffect(() => cancelSearch, [productId, cancelSearch]);
 
   if (isLoading && !product) {
     return (
@@ -310,11 +290,11 @@ export function LpProductDetail() {
               <span className="text-sm font-normal text-muted-foreground ml-1">({sortedOffers.length}개 판매처)</span>
             </h2>
             <button
-              onClick={handleManualRefresh}
-              disabled={isRefreshing || isSearchingPrice}
+              onClick={() => refreshPrices(true)}
+              disabled={isSearchingPrice}
               className="flex items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted hover:border-border transition-all duration-200 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <RefreshCw className={`w-3 h-3 ${isRefreshing || isSearchingPrice ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3 h-3 ${isSearchingPrice ? 'animate-spin' : ''}`} />
               <span>새로고침</span>
             </button>
           </div>
@@ -462,13 +442,17 @@ export function LpProductDetail() {
             </>
           ) : (
             <div className="text-center py-16 space-y-4">
-              {isSearchingPrice || isRefreshing ? (
+              {isSearchingPrice || isLoading ? (
                 <div className="flex flex-col items-center gap-4">
                   <SpinningLP size={86} />
                   <p className="text-sm text-muted-foreground font-medium">가격 검색 중...</p>
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">현재 확인된 국내 판매 가격이 없습니다.</p>
+                <p className="text-sm text-muted-foreground">
+                  {searchError
+                    ? '가격을 확인하지 못했습니다. 잠시 후 새로고침해 주세요.'
+                    : '현재 확인된 국내 판매 가격이 없습니다.'}
+                </p>
               )}
             </div>
           )}
@@ -480,12 +464,15 @@ export function LpProductDetail() {
           <StaleOffers offers={staleOffers} />
         </section>
 
-        <OverseasOffers
-          offers={overseasResult.offers}
-          discogsOffers={overseasOffers}
-          isLoading={overseasResult.isLoading}
-          checkedAt={overseasResult.checkedAt}
-        />
+        {product.artist && (
+          <OverseasOffers
+            key={product.id}
+            artist={product.artist}
+            title={product.title}
+            discogsId={product.discogsId}
+            storedDiscogsOffers={overseasOffers}
+          />
+        )}
 
         {/* 댓글 섹션 */}
         <LpComments

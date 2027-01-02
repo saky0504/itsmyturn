@@ -1,5 +1,6 @@
 
 import type { LpProduct } from '../data/lpMarket';
+import { partitionOffers } from './offerRules';
 
 /**
  * Simple hash function to generate a numeric value from a string
@@ -22,9 +23,10 @@ function cyrb128(str: string): number {
 }
 
 /**
- * Get 5 daily fixed recommendations based on the current date
+ * Get daily fixed recommendations based on the current date.
+ * 국내 현재가가 있는 상품을 먼저 고르고, 모자라면 가격 없는 상품으로 채운다.
  */
-export function getDailyLpRecommendations(products: LpProduct[], count: number = 5): LpProduct[] {
+export function getDailyLpRecommendations(products: LpProduct[], count: number = 5, now = new Date()): LpProduct[] {
     if (!products || products.length === 0) return [];
 
     // 1. Filter candidates (Must have cover image & title)
@@ -41,7 +43,6 @@ export function getDailyLpRecommendations(products: LpProduct[], count: number =
 
     // 2. Generate Seed from Date (Korea Time)
     // We want the same key for everyone in the same day
-    const now = new Date();
     // Use fixed timezone offset for consistency (KST = UTC+9)
     // Simplified: Just use YYYY-MM-DD string is usually fine if client times are similar, 
     // but better to force a 'day' value irrespective of hour.
@@ -69,6 +70,11 @@ export function getDailyLpRecommendations(products: LpProduct[], count: number =
     // Sort by the deterministic pseudo-random score descending
     scoredPool.sort((a, b) => b.score - a.score);
 
-    // 4. Return top N products
-    return scoredPool.slice(0, count).map(scored => scored.product);
+    // 4. 국내 현재가가 있는 상품 우선
+    const ranked = scoredPool.map(scored => scored.product);
+    const hasCurrentPrice = (product: LpProduct) => partitionOffers(product.offers, now.getTime()).domestic.length > 0;
+    const priced = ranked.filter(hasCurrentPrice);
+    if (priced.length >= count) return priced.slice(0, count);
+    const pricedIds = new Set(priced.map(product => product.id));
+    return [...priced, ...ranked.filter(product => !pricedIds.has(product.id))].slice(0, count);
 }

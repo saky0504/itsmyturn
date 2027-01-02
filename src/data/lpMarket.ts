@@ -82,6 +82,9 @@ export interface LpProduct {
     title: string;
     duration: string;
   }[] | null;
+  /** 국내 가격을 마지막으로 조회한 시각. 결과가 0건이어도 갱신된다 */
+  lastSyncedAt?: string | null;
+  createdAt?: string | null;
   checked?: boolean; // Admin 페이지에서만 사용
 }
 

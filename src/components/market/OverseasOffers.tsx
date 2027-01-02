@@ -1,11 +1,16 @@
+import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { formatCurrency, type LpOffer } from '../../data/lpMarket';
-import { sortOverseasOffers, type OverseasOffer } from '../../lib/offerRules';
+import { useOverseasOffers } from '../../hooks/useOverseasOffers';
+import { needsDiscogsSearch, sortOverseasOffers, type OverseasOffer } from '../../lib/offerRules';
 
 const formatLocal = (price: number, currency: string) =>
   new Intl.NumberFormat('ko-KR', { style: 'currency', currency, currencyDisplay: 'code' }).format(price);
 
+type DiscogsOffer = Pick<LpOffer, 'vendorName' | 'shippingPolicy' | 'url' | 'basePrice'> & { badge?: string };
+
 /** Discogs 는 최저가만 알려주고 한국 배송비는 주지 않는다 */
-const fromDiscogs = (offer: LpOffer): OverseasOffer => ({
+const fromDiscogs = (offer: DiscogsOffer): OverseasOffer => ({
   seller: offer.vendorName,
   title: offer.shippingPolicy.match(/판매 \d+건/)?.[0] ?? '',
   url: offer.url,
@@ -37,34 +42,62 @@ function LocalPrice({ offer }: { offer: OverseasOffer }) {
 }
 
 interface OverseasOffersProps {
-  offers: OverseasOffer[];
-  discogsOffers: LpOffer[];
-  isLoading: boolean;
-  checkedAt: Date | null;
+  artist: string;
+  title: string;
+  discogsId: string | null;
+  /** 저장돼 있는 Discogs 가격 (보여줄 수 있는 시간 안의 것만) */
+  storedDiscogsOffers: LpOffer[];
 }
 
-export function OverseasOffers({ offers, discogsOffers, isLoading, checkedAt }: OverseasOffersProps) {
-  const rows = sortOverseasOffers([...offers, ...discogsOffers.map(fromDiscogs)]);
-  if (rows.length === 0 && !isLoading) return null;
+/** 접어 두었다가 사용자가 펼칠 때 한 번만 조회한다. 상품이 바뀌면 key 로 새로 만든다. */
+export function OverseasOffers({ artist, title, discogsId, storedDiscogsOffers }: OverseasOffersProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const { status, offers, discogsOffers: loadedDiscogsOffers, checkedAt, load } = useOverseasOffers();
+
+  const loadOffers = () =>
+    load({ artist, title, discogsId: discogsId && needsDiscogsSearch(storedDiscogsOffers) ? discogsId : undefined });
+
+  const toggle = () => {
+    if (!isOpen && status === 'idle') loadOffers();
+    setIsOpen(!isOpen);
+  };
+
+  const discogsOffers: DiscogsOffer[] = loadedDiscogsOffers.length > 0 ? loadedDiscogsOffers : storedDiscogsOffers;
+  const rows = status === 'loading' ? [] : sortOverseasOffers([...offers, ...discogsOffers.map(fromDiscogs)]);
 
   return (
     <section className="space-y-6">
-      <div className="flex items-end justify-between gap-3 border-b border-border pb-6">
+      <div className="flex items-center justify-between gap-3 border-b border-border pb-6">
         <h2 className="text-xl font-bold text-foreground">
           해외 구매
-          {rows.length > 0 && (
+          {isOpen && rows.length > 0 && (
             <span className="text-sm font-normal text-muted-foreground ml-2">({rows.length}개 판매처)</span>
           )}
         </h2>
-        {checkedAt && offers.length > 0 && (
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {checkedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 조회
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={isOpen}
+          className="shrink-0 flex items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted hover:border-border transition-all duration-200 shadow-sm"
+        >
+          <span>{isOpen ? '접기' : '해외 가격 보기'}</span>
+          <ChevronDown className={`w-3 h-3 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        </button>
       </div>
 
-      {rows.length === 0 ? (
-        <p className="text-center py-8 text-sm text-muted-foreground">해외 판매처 확인 중...</p>
+      {isOpen && status === 'error' && (
+        <p className="text-center text-sm text-muted-foreground">
+          일부 해외 가격을 확인하지 못했습니다.{' '}
+          <button type="button" onClick={loadOffers} className="underline hover:text-foreground">다시 시도</button>
+        </p>
+      )}
+
+      {!isOpen ? null : rows.length === 0 ? (
+        status !== 'error' && (
+          <p className="text-center py-8 text-sm text-muted-foreground">
+            {status === 'loading' ? '해외 판매처 확인 중...' : '현재 확인된 해외 판매 가격이 없습니다.'}
+          </p>
+        )
       ) : (
         <>
           {/* 데스크탑 테이블 */}
@@ -152,6 +185,9 @@ export function OverseasOffers({ offers, discogsOffers, isLoading, checkedAt }: 
           </div>
 
           <ul className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+            {checkedAt && offers.length > 0 && (
+              <li>{checkedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 조회한 가격입니다.</li>
+            )}
             <li>환율 기준 환산가이며 결제액은 다를 수 있습니다. 배송비는 예상치이며 결제 단계에서 확정됩니다.</li>
             <li>수입 시 관부가세가 붙을 수 있습니다.</li>
             {offers.length > 0 && <li>해외 판매처 상품 정보: Shopify Catalog</li>}
