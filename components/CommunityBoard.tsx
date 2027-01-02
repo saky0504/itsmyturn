@@ -4,6 +4,10 @@ import { X, Send, MessageCircle, Heart, User, RefreshCw } from 'lucide-react';
 import { Button } from './ui/button';
 import { supabase, type Comment } from '../src/lib/supabase';
 import { toast } from 'sonner';
+import { webUrl } from '../src/lib/platform';
+import { CommentActions } from '../src/components/CommentActions';
+import { hasBlockedWord } from '../src/lib/blockedWords';
+import { useCommentModeration } from '../src/lib/commentModeration';
 
 interface CommunityBoardProps {
   isOpen: boolean;
@@ -11,7 +15,10 @@ interface CommunityBoardProps {
 }
 
 export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
-  const [comments, setComments] = useState<Comment[]>([]);
+  const [allComments, setComments] = useState<Comment[]>([]);
+  const { isHidden, report, block, reset } = useCommentModeration();
+  const comments = allComments.filter(c => !isHidden(c));
+  const hiddenCount = allComments.length - comments.length;
   const [newComment, setNewComment] = useState('');
   const [username, setUsername] = useState('');
   const [showUsernameInput, setShowUsernameInput] = useState(true);
@@ -107,6 +114,10 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
 
   const handleSubmitComment = async () => {
     if (!newComment.trim()) return;
+    if (hasBlockedWord(newComment) || hasBlockedWord(username)) {
+      toast.error('Please remove offensive language');
+      return;
+    }
     
     setIsLoading(true);
     
@@ -157,7 +168,7 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
       }
 
       // Update local state
-      setComments(comments.map(c => 
+      setComments(prev => prev.map(c => 
         c.id === commentId ? { ...c, likes: c.likes + 1 } : c
       ));
     } catch (error) {
@@ -200,7 +211,7 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-            className="fixed right-0 top-0 h-full w-full sm:w-[400px] bg-white shadow-2xl z-50 flex flex-col"
+            className="safe-top safe-bottom fixed right-0 top-0 h-full w-full sm:w-[400px] bg-white shadow-2xl z-50 flex flex-col"
           >
             {/* Header */}
             <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gray-50">
@@ -304,6 +315,10 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
               )}
             </div>
 
+            <p className="px-4 py-2 text-[11px] text-gray-500 border-b border-gray-200">
+              By posting you agree to the <a href={webUrl('/terms-of-service.html')} target="_blank" rel="noopener noreferrer" className="underline">Terms of Service</a>. Abusive comments are removed.
+            </p>
+
             {/* Comments List */}
             <div className="flex-1 overflow-y-auto p-4">
               {isRefreshing && comments.length === 0 ? (
@@ -336,6 +351,7 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
                             <p className="text-xs text-gray-500">{formatTimestamp(comment.created_at)}</p>
                           </div>
                         </div>
+                        <CommentActions comment={comment} onReport={report} onBlock={block} lang="en" />
                       </div>
                       
                       <p className="text-sm text-gray-800 whitespace-pre-wrap break-words mb-2">
@@ -352,6 +368,11 @@ export function CommunityBoard({ isOpen, onClose }: CommunityBoardProps) {
                     </motion.div>
                   ))}
                 </div>
+              )}
+              {hiddenCount > 0 && (
+                <button onClick={reset} className="mt-4 w-full text-center text-xs text-gray-500 underline">
+                  {hiddenCount} hidden — show all and unblock
+                </button>
               )}
             </div>
           </motion.div>

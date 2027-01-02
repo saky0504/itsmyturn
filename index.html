@@ -67,7 +67,8 @@
 
   <!-- Google Tag Manager -->
   <script>
-    (function (w, d, s, l, i) {
+    // 앱에서는 분석 태그를 넣지 않는다: 쿠키가 동작하지 않고, 개인정보 신고 항목만 늘어난다
+    if (!window.Capacitor?.isNativePlatform?.()) (function (w, d, s, l, i) {
       w[l] = w[l] || []; w[l].push({
         'gtm.start':
           new Date().getTime(), event: 'gtm.js'
@@ -78,12 +79,17 @@
   </script>
 
   <!-- Google Analytics (GA4) - Managed via GTM -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-80DCFGLZS7"></script>
   <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag() { dataLayer.push(arguments); }
-    gtag('js', new Date());
-    gtag('config', 'G-80DCFGLZS7');
+    if (!window.Capacitor?.isNativePlatform?.()) {
+      var ga = document.createElement('script');
+      ga.async = true;
+      ga.src = 'https://www.googletagmanager.com/gtag/js?id=G-80DCFGLZS7';
+      document.body.appendChild(ga);
+      window.dataLayer = window.dataLayer || [];
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag('js', new Date());
+      window.gtag('config', 'G-80DCFGLZS7');
+    }
   </script>
 </body>
 

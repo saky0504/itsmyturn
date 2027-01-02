@@ -4,6 +4,10 @@ import { supabase, type Comment } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserAvatar } from '../auth/UserAvatar';
 import { toast } from 'sonner';
+import { webUrl } from '../../lib/platform';
+import { CommentActions } from '../CommentActions';
+import { hasBlockedWord } from '../../lib/blockedWords';
+import { useCommentModeration } from '../../lib/commentModeration';
 
 interface LpCommentsProps {
   productId: string;
@@ -16,7 +20,10 @@ type VoteValue = -1 | 1;
 
 export function LpComments({ productId, productTitle, productArtist }: LpCommentsProps) {
   const { user, profile } = useAuth();
-  const [comments, setComments] = useState<CommentWithScore[]>([]);
+  const [allComments, setComments] = useState<CommentWithScore[]>([]);
+  const { isHidden, report, block, reset } = useCommentModeration();
+  const comments = allComments.filter(c => !isHidden(c));
+  const hiddenCount = allComments.length - comments.length;
   const [myVotes, setMyVotes] = useState<Record<string, VoteValue>>({});
   const [newComment, setNewComment] = useState('');
   const [username, setUsername] = useState('');
@@ -134,6 +141,10 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
   const handleSubmitComment = async () => {
     if (!newComment.trim()) return;
     if (!username.trim() && !showUsernameInput) return;
+    if (hasBlockedWord(newComment) || hasBlockedWord(username)) {
+      toast.error('욕설이나 혐오 표현은 게시할 수 없습니다');
+      return;
+    }
 
     setIsLoading(true);
 
@@ -377,6 +388,10 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
         </div>
       </div>
 
+      <p className="text-[11px] text-muted-foreground/70 px-1">
+        게시하면 <a href={webUrl('/terms-of-service.html')} target="_blank" rel="noopener noreferrer" className="underline">이용약관</a>에 동의하게 됩니다. 욕설·혐오 표현 등 부적절한 댓글은 삭제됩니다.
+      </p>
+
       {/* 댓글 목록 */}
       <div className="space-y-3">
         {isRefreshing && comments.length === 0 ? (
@@ -440,6 +455,9 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
                       <div className="flex items-baseline gap-2 mb-0.5">
                         <span className="text-sm font-semibold text-foreground truncate">{comment.author}</span>
                         <span className="text-[11px] text-muted-foreground/60 flex-shrink-0">{formatTimestamp(comment.created_at)}</span>
+                        {!(user && comment.user_id === user.id) && (
+                          <CommentActions comment={comment} onReport={report} onBlock={block} />
+                        )}
                       </div>
                       <p className="text-sm text-foreground/90 whitespace-pre-wrap break-words leading-relaxed">
                         {comment.message}
@@ -450,6 +468,11 @@ export function LpComments({ productId, productTitle, productArtist }: LpComment
               </div>
             );
           })
+        )}
+        {hiddenCount > 0 && (
+          <button onClick={reset} className="w-full text-center text-xs text-muted-foreground underline">
+            숨긴 댓글 {hiddenCount}개 다시 보기 (차단 해제)
+          </button>
         )}
       </div>
     </section>

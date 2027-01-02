@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { webUrl } from '../lib/platform';
 import { isAutomatedBrowser } from '../lib/bot-ua';
 
 export interface PriceOffer {
@@ -68,7 +69,7 @@ export const useOnDemandPriceSearch = (): UseOnDemandPriceSearchResult => {
     setError(null);
 
     try {
-      const response = await fetch('/api/search-prices', {
+      const response = await fetch(webUrl('/api/search-prices'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

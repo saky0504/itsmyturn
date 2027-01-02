@@ -102,7 +102,7 @@ export function VinylPlayer() {
   };
 
   return (
-    <div className={`flex flex-col h-[100dvh] overflow-hidden relative ${isMobile ? 'pt-0' : 'p-8 justify-center items-center'}`}>
+    <div className={`safe-top safe-bottom flex flex-col h-[100dvh] overflow-hidden relative ${isMobile ? 'pt-0' : 'p-8 justify-center items-center'}`}>
       {/* 배경 레이어 */}
       <div className="absolute inset-0 bg-gradient-to-b from-gray-50 via-white to-gray-100 z-0" />
 

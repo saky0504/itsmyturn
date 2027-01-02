@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowUpRight, Package, RefreshCcw, ShieldCheck, Store } from
 import { Button } from '../../../components/ui/button';
 import { LP_VENDOR_CHANNELS } from '../../data/lpMarket';
 import { MarketHeader } from '../../components/market/MarketHeader';
+import { isNativeApp } from '../../lib/platform';
 
 export function LpChannelDetail() {
   const { channelId } = useParams();
@@ -108,7 +109,8 @@ export function LpChannelDetail() {
             Itsmyturn은 각 채널별 파트너 파라미터를 미리 정의해 두었습니다. 새로운 채널을 연동할 때는
             관리자 페이지에서 URL과 파라미터 키를 입력하면 자동으로 커서 링크가 생성됩니다.
           </p>
-          <Button
+          {/* 관리자 화면은 앱에 포함되지 않는다 */}
+          {!isNativeApp() && <Button
             asChild
             variant="outline"
             className="rounded-2xl border-border text-foreground"
@@ -117,7 +119,7 @@ export function LpChannelDetail() {
               관리자 페이지 접속
               <ArrowUpRight className="w-4 h-4" />
             </Link>
-          </Button>
+          </Button>}
         </section>
       </div>
     </div>

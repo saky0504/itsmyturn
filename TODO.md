@@ -18,7 +18,7 @@
 - [ ] Google Cloud Console → 클라이언트 → **승인된 리디렉션 URI**
   - `https://nbizzgetxskphtltxnva.supabase.co/auth/v1/callback`
 - [ ] OAuth 동의 화면 **테스트 → 프로덕션 게시** (외부 사용자도 로그인 가능)
-- [ ] (모바일 빌드 시) Capacitor용 deep-link 추가 작업 필요 — 후속 항목 #1 참조
+- [x] (모바일 빌드 시) Capacitor용 deep-link 추가 작업 필요 — 후속 항목 #1 참조
 
 ---
 
@@ -52,7 +52,7 @@
 - [ ] **CAPTCHA / Rate-limit** — Supabase Auth → Settings → Bot Protection 활성화 (스팸 가입 방지)
 
 ### 🟧 중간
-- [ ] **#1 Capacitor OAuth 통합** — `@capacitor/browser` + custom URL scheme deep-link
+- [x] **#1 Capacitor OAuth 통합** — `@capacitor/browser` + custom URL scheme deep-link
   - iOS: `Info.plist` URL Scheme 추가
   - Android: `AndroidManifest.xml` intent-filter 추가
   - `redirectTo`를 native 앱에서는 `itsmyturn://auth/callback` 으로 분기
@@ -64,7 +64,7 @@
 - [ ] **#7 Comments 본인 삭제 권한** — `comments` 테이블에 RLS `delete using auth.uid() = user_id` 추가
   - UI에도 본인 댓글에만 삭제 버튼
 - [ ] **#11 모바일 디스크 드래그 정밀도** — 320px 이하에서 점수 9-10 구분 어려움 가능성, 손가락 영역 최적화 또는 ± 버튼 보조
-- [ ] **#12 Privacy Policy / Terms 업데이트** — Google 계정 데이터 사용 명시 (이름/이메일/프로필 사진)
+- [x] **#12 Privacy Policy / Terms 업데이트** — Google 계정 데이터 사용 명시 (이름/이메일/프로필 사진)
 
 ### 🟨 낮음
 - [ ] **#3 다른 사용자 프로필 보기** — `/u/:userId` 라우트, 댓글 작성자 이름 클릭 시 진입
@@ -103,4 +103,4 @@
 
 ---
 
-마지막 업데이트: 2026-04-30
+마지막 업데이트: 2026-12-31

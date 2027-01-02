@@ -1,46 +1,30 @@
 import { useCallback } from 'react';
+import { isNativeApp } from '../lib/platform';
 
-// NOTE: Capacitor imports are temporarily replaced with web-safe stubs
-// to avoid Vercel build issues as per the original VinylPlayer.tsx implementation.
-// In the future, this hook can dynamically import from '../lib/capacitor-plugins'
+// Capacitor 플러그인은 앱에서만 불러온다. 웹에서는 이 청크가 로드되지 않는다.
+const plugins = () => import('../lib/capacitor-plugins');
 
 export function useNativeFeatures() {
+    // 햅틱은 기다리지 않는다. 호출부가 await 하므로 기다리면 재생 버튼 반응이 늦어진다.
     const hapticMedium = useCallback(async () => {
-        console.log('🎮 Haptic feedback (web)');
+        if (isNativeApp()) void plugins().then(p => p.hapticMedium());
     }, []);
 
     const hapticHeavy = useCallback(async () => {
-        console.log('🎮 Haptic feedback (web)');
-    }, []);
-
-    const initPushNotifications = useCallback(async () => {
-        console.log('🔔 Push notifications (web)');
-    }, []);
-
-    const initAppStateListeners = useCallback(() => {
-        console.log('📱 App state listeners (web)');
+        if (isNativeApp()) void plugins().then(p => p.hapticHeavy());
     }, []);
 
     const requestReview = useCallback(async () => {
-        console.log('⭐ Review request (web)');
-    }, []);
-
-    const isNativePlatform = useCallback(() => {
-        return false; // 웹에서는 항상 false
+        if (isNativeApp()) await (await plugins()).requestReview();
     }, []);
 
     const openInAppBrowser = useCallback(async (url: string) => {
+        if (isNativeApp()) {
+            await (await plugins()).openInAppBrowser(url);
+            return;
+        }
         window.open(url, '_blank', 'noopener,noreferrer');
-        console.log('🌐 Opened in new tab:', url);
     }, []);
 
-    return {
-        hapticMedium,
-        hapticHeavy,
-        initPushNotifications,
-        initAppStateListeners,
-        requestReview,
-        isNativePlatform,
-        openInAppBrowser
-    };
+    return { hapticMedium, hapticHeavy, requestReview, openInAppBrowser };
 }
